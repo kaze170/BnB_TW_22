@@ -95,3 +95,91 @@ test("C2S 337 and selected administrative chat commands fail closed over TCP", a
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { client.close(); server.stop(); }
 });
+
+// A17a: the login-ID existence check is an oracle — it now requires the
+// login connection and shares the register enumeration budget.
+test("C2S 3 is login-connection only and its probes share the register enumeration budget", async () => {
+  const server = new BnbTwV22Server({
+    bindHost: "127.0.0.1", publicIp: "127.0.0.1", gatewayTcpPort: 0, gatewayUdpPort: 0,
+    channelTcpPort: 0, channelUdpPort: 0, guildTcpPort: 0, adminHttpPort: -1,
+    sqlitePath: ":memory:", autoRegister: false,
+  });
+  const client = new SimulatedBnbClient();
+  const shop = new SimulatedBnbClient();
+  try {
+    expect(server.db.registerNewAccount("probe-target", "pw").status).toBe(0);
+    await server.start();
+    await client.connect("127.0.0.1", server.config.gatewayTcpPort);
+    // Non-login roles never get a reply (role gate before any db read).
+    await shop.connect("127.0.0.1", server.config.guildTcpPort);
+    shop.send(newC2SPacket(3).writeStr("probe-target"));
+    await expect(shop.waitForOpcode(5, 150)).rejects.toThrow();
+    // Login connection: exists=1 for a real account.
+    const first = newC2SPacket(3);
+    first.writeStr("probe-target");
+    client.send(first);
+    expect((await client.waitForOpcode(5)).readU8()).toBe(1);
+    // Every probe counts against the register budget (10 / 60s window): the
+    // first ten answer, the eleventh is locked out with the generic error.
+    for (let i = 0; i < 9; i++) {
+      const probe = newC2SPacket(3);
+      probe.writeStr("probe-target");
+      client.send(probe);
+      expect((await client.waitForOpcode(5)).readU8()).toBe(1);
+    }
+    const lockedProbe = newC2SPacket(3);
+    lockedProbe.writeStr("probe-target");
+    client.send(lockedProbe);
+    expect((await client.waitForOpcode(5)).readU8()).toBe(2);
+    // A locked source learns nothing about existence (no 0/1 distinction).
+    const lockedMissing = newC2SPacket(3);
+    lockedMissing.writeStr("no-such-id");
+    client.send(lockedMissing);
+    expect((await client.waitForOpcode(5)).readU8()).toBe(2);
+    expect(server.router.failedOpcodes.size).toBe(0);
+  } finally { client.close(); shop.close(); server.stop(); }
+});
+
+// A17b: the guild-emblem branch served any socket; it now requires an
+// attached account (same posture as C->S 67/69/74/80). The region report
+// stays a silent session-local write.
+test("C2S 27 guild emblem needs an attached account while the region report stays session-local", async () => {
+  const server = new BnbTwV22Server({
+    bindHost: "127.0.0.1", publicIp: "127.0.0.1", gatewayTcpPort: 0, gatewayUdpPort: 0,
+    channelTcpPort: 0, channelUdpPort: 0, guildTcpPort: 0, adminHttpPort: -1,
+    sqlitePath: ":memory:", autoRegister: false,
+  });
+  const client = new SimulatedBnbClient();
+  try {
+    const acct = server.db.registerNewAccount("emblem-user", "pw").account!;
+    await server.start();
+    await client.connect("127.0.0.1", server.config.gatewayTcpPort);
+    // Before login (no attached account): the emblem query gets no reply.
+    const early = newC2SPacket(27);
+    early.writeU32(777).writeU16(3);
+    client.send(early);
+    await expect(client.waitForOpcode(33, 150)).rejects.toThrow();
+    // After login (account attached): the emblem request is answered.
+    const login = newC2SPacket(2);
+    login.writeU8(1).writeKeyStr(acct.loginId, KEY_STR_SEEDS.LOGIN_ID).writeKeyStr("pw", KEY_STR_SEEDS.LOGIN_PW);
+    client.send(login);
+    expect((await client.waitForOpcode(4)).readU8()).toBe(0);
+    const emblem = newC2SPacket(27);
+    emblem.writeU32(777).writeU16(3);
+    client.send(emblem);
+    const reply = await client.waitForOpcode(33);
+    expect(reply.readU32()).toBe(777);
+    expect(reply.readU16()).toBe(3);
+    // The region branch remains reachable and session-local (silent write).
+    const region = newC2SPacket(27);
+    region.writeU8(7);
+    client.send(region);
+    const barrier = newC2SPacket(14);
+    barrier.writeU32(777).writeU32(0);
+    client.send(barrier);
+    expect((await client.waitForOpcode(18)).readU32()).toBe(777);
+    const sess = server.world.sessionsByUid.get(acct.uid)!;
+    expect(sess.clientRegionCode).toBe(7);
+    expect(server.router.failedOpcodes.size).toBe(0);
+  } finally { client.close(); server.stop(); }
+});

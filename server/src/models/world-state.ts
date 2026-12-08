@@ -165,9 +165,97 @@ export interface SessionTokenRecord {
   issuedAtMs: number;
   /** Session that received S2C 4; not proof of channel authentication. */
   issuingSessionId: number | null;
+  /**
+   * Channel session that proved this record's C->S 6 handoff token (initial
+   * admission or same-connection re-entry). Alongside `issuingSessionId` it
+   * may retarget `targetChannelId` via C->S 10; login rebinding never sets
+   * the mark, and re-issuing the record (a later login) replaces the object,
+   * so a stale channel connection loses it automatically.
+   */
+  channelSessionId: number | null;
   /** Issuance batch and ordered local accounts from one S2C 4 response. */
   batchId: number | null;
   batchUids: readonly number[] | null;
+}
+
+/** Initial C->S 6 admission failures allowed per source address per window. */
+export const HANDOFF_FAILURE_LIMIT = 10;
+/** Sliding window for counting initial C->S 6 admission failures. */
+export const HANDOFF_FAILURE_WINDOW_MS = 60_000;
+/** Lockout duration once an address reaches HANDOFF_FAILURE_LIMIT. */
+export const HANDOFF_LOCKOUT_MS = 60_000;
+/** Login (C->S 2/11/33) password failures allowed per source address — same spec as the handoff lockout. */
+export const LOGIN_FAILURE_LIMIT = 10;
+/** Sliding window for counting login password failures. */
+export const LOGIN_FAILURE_WINDOW_MS = 60_000;
+/** Lockout duration once an address reaches LOGIN_FAILURE_LIMIT. */
+export const LOGIN_LOCKOUT_MS = 60_000;
+/** Per-address failure tables never grow past this many keys (fail-open sweep below). */
+const AUTH_FAILURE_TABLE_CAP = 1024;
+
+/** Default bomb fuse duration in ms — `S->C 138` `fuse_ms` and `C->S 109` tail when no client extension is present (spec `custom_fuse_ms`). */
+export const DEFAULT_CUSTOM_FUSE_MS = 2700;
+/** Minimum gap between two `C->S 146` sub_op5 timebomb passes — the 150ms anti-bounce cooldown (spec §146 / `S->C 183`). */
+export const TIMEBOMB_PASS_THROTTLE_MS = 150;
+
+interface AuthFailureEntry {
+  count: number;
+  windowStartMs: number;
+  lockedUntilMs: number;
+}
+type AuthFailureTable = Map<string, AuthFailureEntry>;
+
+/**
+ * Rate-limit key: IPv4-mapped IPv6 (`::ffff:a.b.c.d`, what a dual-stack
+ * bind reports for IPv4 clients) shares one entry with the plain IPv4 form
+ * so the same source cannot split its failure budget across notations.
+ */
+function failureLockoutKey(remoteIp: string): string {
+  return remoteIp.startsWith("::ffff:") ? remoteIp.slice("::ffff:".length) : remoteIp;
+}
+
+function isAuthFailureLocked(table: AuthFailureTable, remoteIp: string, nowMs: number): boolean {
+  const entry = table.get(failureLockoutKey(remoteIp));
+  return entry !== undefined && entry.lockedUntilMs > nowMs;
+}
+
+function recordAuthFailure(
+  table: AuthFailureTable,
+  remoteIp: string,
+  limit: number,
+  windowMs: number,
+  lockoutMs: number,
+  nowMs: number,
+): void {
+  const key = failureLockoutKey(remoteIp);
+  // Bound the table under address-cardinality pressure: drop entries whose
+  // window and lockout both expired; if the table is still saturated,
+  // fail open (clear rate state) instead of growing without limit.
+  if (table.size >= AUTH_FAILURE_TABLE_CAP) {
+    for (const [ip, entry] of table) {
+      if (nowMs >= entry.lockedUntilMs && nowMs - entry.windowStartMs > windowMs) table.delete(ip);
+    }
+    if (table.size >= AUTH_FAILURE_TABLE_CAP) table.clear();
+  }
+  let entry = table.get(key);
+  if (entry && entry.lockedUntilMs > 0 && nowMs >= entry.lockedUntilMs) {
+    // The lockout expired: restart from a clean window.
+    table.delete(key);
+    entry = undefined;
+  }
+  if (!entry) {
+    entry = { count: 0, windowStartMs: nowMs, lockedUntilMs: 0 };
+    table.set(key, entry);
+  } else if (nowMs - entry.windowStartMs > windowMs) {
+    entry.count = 0;
+    entry.windowStartMs = nowMs;
+  }
+  entry.count += 1;
+  if (entry.count >= limit) entry.lockedUntilMs = nowMs + lockoutMs;
+}
+
+function clearAuthFailures(table: AuthFailureTable, remoteIp: string): void {
+  table.delete(failureLockoutKey(remoteIp));
 }
 
 export class WorldState {
@@ -280,6 +368,7 @@ export class WorldState {
       targetChannelId,
       issuedAtMs: Date.now(),
       issuingSessionId,
+      channelSessionId: null,
       batchId: batch?.id ?? null,
       batchUids: batch ? [...batch.uids] : null,
     });
@@ -653,7 +742,7 @@ export class WorldState {
       isExchange: true,
       exchangeState: {
         unlockedSlots: new Set(),
-        confirmedSlots: new Set(),
+        confirmedSlots: new Set(), submittedSlots: new Set(),
         offers: new Map([
           [0, { lucci: 0, items: [] }],
           [1, { lucci: 0, items: [] }],
@@ -802,7 +891,7 @@ export class WorldState {
     this.removeSessionFromRoom(session, 0, options);
     for (const acct of session.accounts) {
       if (this.sessionsByUid.get(acct.uid)?.sessionId === session.sessionId) {
-        this.sessionsByUid.delete(acct.uid);
+        this.noteHandoffDeparture(acct.uid, session);
       }
     }
     this.sessions.delete(session.sessionId);
@@ -1230,7 +1319,7 @@ export class WorldState {
   public passTimebomb(room: RoomModel, newHolderSlot: number, nowMs = Date.now()): boolean {
     const match = room.match;
     if (!match || match.finished || !isTimebombGameMode(room.gameMode)) return false;
-    if (nowMs - match.timebombLastPassMs < 150) return false;
+    if (nowMs - match.timebombLastPassMs < TIMEBOMB_PASS_THROTTLE_MS) return false;
     const targetRt = match.players.get(newHolderSlot);
     if (!targetRt || !targetRt.alive) return false;
 
@@ -1721,6 +1810,120 @@ export class WorldState {
    * Resolve a NAT client's `uid` when a bare `MTUDPBase` movement datagram (`inner = [0x01, slotIdx, ...]`)
    * arrives before an explicit 8-byte Relay Header.
    */
+  /**
+   * Per-IP failure lockout for initial C->S 6 handoff token verification.
+   * Counts: every disconnect inside the initial-handoff admission block
+   * (shape mismatch after the read loop, missing/banned account, wrong or
+   * zero key, duplicate uid) and every failed strict-mode consume. Does NOT
+   * count: packets rejected earlier (role/stage gates, read-loop truncation,
+   * strict PE-CRC mismatch), re-entry (which never verifies a token), or
+   * successful admissions — those clear the entry. `HANDOFF_FAILURE_LIMIT`
+   * failures inside `HANDOFF_FAILURE_WINDOW_MS` lock the source address for
+   * `HANDOFF_LOCKOUT_MS`; keys are normalised so IPv4-mapped IPv6 forms
+   * (`::ffff:a.b.c.d`) share one entry. The verify call itself stays
+   * non-consuming — this only bounds online guessing per source address.
+   */
+  public readonly handoffFailuresByIp = new Map<string, AuthFailureEntry>();
+
+  public isHandoffLocked(remoteIp: string, nowMs = Date.now()): boolean {
+    return isAuthFailureLocked(this.handoffFailuresByIp, remoteIp, nowMs);
+  }
+
+  public recordHandoffAuthFailure(remoteIp: string, nowMs = Date.now()): void {
+    recordAuthFailure(
+      this.handoffFailuresByIp, remoteIp,
+      HANDOFF_FAILURE_LIMIT, HANDOFF_FAILURE_WINDOW_MS, HANDOFF_LOCKOUT_MS, nowMs,
+    );
+  }
+
+  public clearHandoffAuthFailures(remoteIp: string): void {
+    clearAuthFailures(this.handoffFailuresByIp, remoteIp);
+  }
+
+  /**
+   * Login (C->S 2/11/33) per-IP password-failure lockout — same table
+   * mechanics and spec (10 / 60s window -> 60s lockout, success clears) as
+   * the handoff lockout, but a separate budget: the two surfaces do not
+   * consume or clear each other's counters. The gate runs BEFORE
+   * `authenticateOrAutoCreate`, so a locked source never reaches scrypt.
+   */
+  public readonly loginFailuresByIp = new Map<string, AuthFailureEntry>();
+
+  public isLoginLocked(remoteIp: string, nowMs = Date.now()): boolean {
+    return isAuthFailureLocked(this.loginFailuresByIp, remoteIp, nowMs);
+  }
+
+  public recordLoginAuthFailure(remoteIp: string, nowMs = Date.now()): void {
+    recordAuthFailure(
+      this.loginFailuresByIp, remoteIp,
+      LOGIN_FAILURE_LIMIT, LOGIN_FAILURE_WINDOW_MS, LOGIN_LOCKOUT_MS, nowMs,
+    );
+  }
+
+  public clearLoginAuthFailures(remoteIp: string): void {
+    clearAuthFailures(this.loginFailuresByIp, remoteIp);
+  }
+
+  /**
+   * Registration (`C->S 4`) attempt budget: same spec numbers as the login
+   * lockout (`LOGIN_*`: 10 / 60s window -> 60s lockout) but a SEPARATE table
+   * with a count-every-attempt policy and NO success clear — a successful
+   * login must not reset it, or one valid account could cycle register spam.
+   * Entries expire with the sliding window (there is deliberately no clear
+   * method). The gate runs BEFORE `registerNewAccount`, so a locked source
+   * never reaches scrypt or the database.
+   */
+  public readonly registerAttemptsByIp = new Map<string, AuthFailureEntry>();
+
+  public isRegisterLocked(remoteIp: string, nowMs = Date.now()): boolean {
+    return isAuthFailureLocked(this.registerAttemptsByIp, remoteIp, nowMs);
+  }
+
+  public recordRegisterAttempt(remoteIp: string, nowMs = Date.now()): void {
+    recordAuthFailure(
+      this.registerAttemptsByIp, remoteIp,
+      LOGIN_FAILURE_LIMIT, LOGIN_FAILURE_WINDOW_MS, LOGIN_LOCKOUT_MS, nowMs,
+    );
+  }
+
+  /**
+   * Ops observability for the three in-process lockout tables (login
+   * failures, register attempts, handoff failures): tracked entry counts
+   * plus the currently locked source addresses. Served only by the admin
+   * HTTP surface (`GET /api/lockouts`), which is disabled unless
+   * `BNB_ADMIN_PORT` is configured.
+   */
+  public lockoutSnapshot(nowMs = Date.now()): {
+    login: { tracked: number; lockedIps: string[] };
+    register: { tracked: number; lockedIps: string[] };
+    handoff: { tracked: number; lockedIps: string[] };
+  } {
+    const snap = (table: Map<string, AuthFailureEntry>) => ({
+      tracked: table.size,
+      lockedIps: [...table.keys()].filter((ip) => isAuthFailureLocked(table, ip, nowMs)),
+    });
+    return {
+      login: snap(this.loginFailuresByIp),
+      register: snap(this.registerAttemptsByIp),
+      handoff: snap(this.handoffFailuresByIp),
+    };
+  }
+
+  /**
+   * UDP endpoint claims (`legacy-bind` probe, legacy relay source UIDs, raw
+   * bind/relay, address+slot guesses) must come from the same address as the
+   * account's live TCP session. Loopback is only accepted on BOTH sides so
+   * test fixtures connecting over 127.0.0.1 keep working while an external
+   * address can never claim a loopback session's UID (and vice versa).
+   */
+  public canClaimUdpUid(uid: number, remoteAddr: string): boolean {
+    const sess = this.sessionsByUid.get(uid);
+    if (!sess) return false;
+    if (sess.remoteIp === remoteAddr) return true;
+    const loopback = (ip: string): boolean => ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+    return loopback(sess.remoteIp) && loopback(remoteAddr);
+  }
+
   public resolveUdpSenderUidByAddrAndSlot(remoteAddr: string, senderSlot: number): number {
     for (const channelRooms of this.roomsByChannel.values()) {
       for (const room of channelRooms.values()) {
@@ -1874,7 +2077,7 @@ export class WorldState {
                 power: botRt.pwrStat,
                 flags: 0,
                 placedAtMs: nowMs,
-                explodeAtMs: nowMs + 2700,
+                explodeAtMs: nowMs + DEFAULT_CUSTOM_FUSE_MS,
               });
               const p138 = new PacketWriter(138);
               p138.writeU8(botRt.slotIdx);
@@ -1885,7 +2088,7 @@ export class WorldState {
               p138.writeU8(nextTy);
               p138.writeU8(botRt.pwrStat);
               p138.writeU8(0);
-              p138.writeU16(2700);
+              p138.writeU16(DEFAULT_CUSTOM_FUSE_MS);
               p138.writeU16(0);
               p138.writeU8(0);
               this.broadcastRoom(room, p138);
@@ -2056,30 +2259,42 @@ export class WorldState {
 
         // 4. Match timeout or team elimination check
         if (elapsedSec >= match.durationSec) {
-          if (survivalMode) {
-            // Rebirth Mode timeout: team/player with highest kills wins!
-            let bestKills = 0;
-            let bestTeam = 0;
-            const killsByTeam = new Map<number, number>();
-            for (const p of match.players.values()) {
-              const tk = p.team > 0 ? p.team : p.slotIdx + 10;
-              const sum = (killsByTeam.get(tk) ?? 0) + p.kills;
-              killsByTeam.set(tk, sum);
-              if (sum > bestKills) {
-                bestKills = sum;
-                bestTeam = tk;
-              } else if (sum === bestKills) {
-                bestTeam = 0;
-              }
-            }
-            this.settleMatch(room, bestTeam);
-          } else {
-            this.settleMatch(room, 0); // Draw on timeout
-          }
+          this.settleMatchOnTimeout(room);
         } else {
           this.checkMatchCompletion(room, nowMs);
         }
       }
+    }
+  }
+
+  /**
+   * Timeout settlement shared by the 20Hz tick and the client `C->S 120`
+   * Time-Up / Draw Sync Request (the latter only honored once the server's
+   * own clock has expired): Rebirth Mode awards the highest-kills team
+   * (0 = draw on a tie / no kills), every other mode ends in a draw.
+   */
+  public settleMatchOnTimeout(room: RoomModel): void {
+    const match = room.match;
+    if (!match || match.finished) return;
+    if (isSurvivalGameMode(room.gameMode, room.subRule, room.mapFileName)) {
+      // Rebirth Mode timeout: team/player with highest kills wins!
+      let bestKills = 0;
+      let bestTeam = 0;
+      const killsByTeam = new Map<number, number>();
+      for (const p of match.players.values()) {
+        const tk = p.team > 0 ? p.team : p.slotIdx + 10;
+        const sum = (killsByTeam.get(tk) ?? 0) + p.kills;
+        killsByTeam.set(tk, sum);
+        if (sum > bestKills) {
+          bestKills = sum;
+          bestTeam = tk;
+        } else if (sum === bestKills) {
+          bestTeam = 0;
+        }
+      }
+      this.settleMatch(room, bestTeam);
+    } else {
+      this.settleMatch(room, 0); // Draw on timeout
     }
   }
 
@@ -2456,5 +2671,42 @@ export class WorldState {
     if (!room.inGame) {
       this.broadcastRoom(room, buildLadderCancelPacketS2C119());
     }
+  }
+
+  /**
+   * Short-form `C->S 6` uid-claim continuity (A11): the real client's short
+   * handoff writes the public per-account UID (player-table offset 95, the
+   * slot S->C 4 fills — never the session key) into the value slot. Record
+   * where each uid just departed from so a same-IP reselect can be admitted.
+   */
+  public readonly uidHandoffDepartures = new Map<number, { ip: string; atMs: number }>();
+  public static readonly UID_HANDOFF_GRACE_MS = 60_000;
+
+  /** Unbind `uid` (ownership already verified by the caller) and remember the departure. */
+  public noteHandoffDeparture(uid: number, session: PlayerSession): void {
+    if (this.sessionsByUid.get(uid)?.sessionId !== session.sessionId) return;
+    this.sessionsByUid.delete(uid);
+    this.uidHandoffDepartures.set(uid, { ip: session.remoteIp, atMs: Date.now() });
+    const now = Date.now();
+    for (const [key, dep] of this.uidHandoffDepartures) {
+      if (now - dep.atMs >= WorldState.UID_HANDOFF_GRACE_MS) this.uidHandoffDepartures.delete(key);
+    }
+  }
+
+  /**
+   * Admit a short-form uid claim on `remoteIp` only while this address still
+   * owns the uid's live session (FIN/handoff race) or the uid departed from
+   * this address within the grace window. Cross-IP claims deny (fail-closed).
+   */
+  public uidHandoffContinuityOk(uid: number, remoteIp: string): boolean {
+    const live = this.sessionsByUid.get(uid);
+    if (live) return live.remoteIp === remoteIp;
+    const departed = this.uidHandoffDepartures.get(uid);
+    if (!departed || departed.ip !== remoteIp) return false;
+    if (Date.now() - departed.atMs >= WorldState.UID_HANDOFF_GRACE_MS) {
+      this.uidHandoffDepartures.delete(uid);
+      return false;
+    }
+    return true;
   }
 }

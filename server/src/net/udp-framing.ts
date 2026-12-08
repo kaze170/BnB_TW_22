@@ -49,6 +49,37 @@ export function decodeMtUdpFrame(
 
 
 /**
+ * The reviewed client relay branch (`CUDPPeer::sub_5EC374` `0x005EC374`)
+ * prepends its uid route pair INSIDE the MTUDP payload when relay mode is
+ * active: `inner = [u32 BE sourceUid, u32 BE destinationUid, ...original
+ * inner...]`. The pair is fixed at peer creation (`sub_5ECD63` ->
+ * `sub_5EC081`): sourceUid = the local uid (`n0xB_0` field95[0], the same
+ * value `C->S 148` writes for its `-1` self sentinel), destinationUid = the
+ * per-slot peer uid (`CFxContext j[141+slot]`). The legacy outer header
+ * carries the same pair but BEFORE the frame.
+ *
+ * Shape gate: production uids are < 2^24, so sourceUid's high byte is 0x00,
+ * and every reviewed inner starts with 0x00/0x01/0x04 at offset 8. Plain
+ * pings are 3 bytes and probes 2 bytes, so `length >= 9` with those markers
+ * cannot be an unrouted inner. Returns null for anything else.
+ */
+export interface MtUdpRelayRoute {
+  sourceUid: number;
+  destinationUid: number;
+  payload: Uint8Array;
+}
+
+export function splitMtUdpRelayRoute(inner: Uint8Array): MtUdpRelayRoute | null {
+  if (inner.length < 9 || inner[0] !== 0x00) return null;
+  const payloadKind = inner[8]!;
+  if (payloadKind !== 0x00 && payloadKind !== 0x01 && payloadKind !== 0x04) return null;
+  const view = new DataView(inner.buffer, inner.byteOffset, inner.byteLength);
+  const sourceUid = view.getUint32(0, false);
+  if (sourceUid <= 0) return null;
+  return { sourceUid, destinationUid: view.getUint32(4, false), payload: inner.subarray(8) };
+}
+
+/**
  * Classification is based only on wire shape, not identity or trust. Views
  * point into the caller's bytes. The legacy raw formats overlap with malformed
  * MTUDP frames; a failed CRC alone cannot distinguish them.

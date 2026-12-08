@@ -2,7 +2,7 @@
 
 > **目標執行環境**：TypeScript `7.1` + Bun `1.4.5` (`Bun.listen` / `Bun.udpSocket` / `bun:sqlite` / `node:zlib`) + SQLite (WAL 模式)<br>
 > **逆向基準檔案**：台灣版正式客戶端 `CA.exe`（PE32, `ImageBase = 0x00400000`, 檔案大小 `5,591,040` bytes）、Hex-Rays 反編譯原始碼 `CA.exe.c`（`668,313` 行, `CP950` 編碼）、靜態封裝檔 `Fx.idd/.idx`、`CharTE.idd/.idx`、`EmoTE.idd/.idx`、快取檔 `*.ssd` 與設定表 `stringtable.ini` / `*.i16`。<br>
-> **規格範圍**：涵蓋 PE 防作弊、串流密碼、TCP 多通道、MTUDP、資源檔解包與 TypeScript + Bun + SQLite 伺服器。協定清單登錄 178 組 C->S、9 組相容輔助、242 組 S->C 及 5 組 MTUDP opcode；清單數量不等於所有處理器、封包結構或客戶端相容性均已驗證。
+> **規格範圍**：涵蓋 PE 防作弊、串流密碼、TCP 多通道、MTUDP、資源檔解包與 TypeScript + Bun + SQLite 伺服器。協定清單登錄 178 組 C->S、9 組相容輔助（聯集 187）、245 組 S->C（本規格第七章索引 242 項＋伺服器 handler 補列 3）、5 組 MTUDP opcode 及 2 組伺服器 UDP 探測；清單數量不等於所有處理器、封包結構或客戶端相容性均已驗證。
 
 ---
 
@@ -13,7 +13,7 @@
 3. [第三章：TCP 多通道、商城隧道與 MTUDP/P2P 傳輸層協定](#第三章tcp-多通道商城隧道與-mtudpp2p-傳輸層協定)
 4. [第四章：連線生命週期與全階段狀態機流程](#第四章連線生命週期與全階段狀態機流程)
 5. [第五章：客戶端封包分發架構、19 組 `CStage` VTable 與 16 組共用複合結構](#第五章客戶端封包分發架構19-組-cstage-vtable-與共用複合結構)
-6. [第六章：完整 C->S 客戶端封包目錄（184 項索引與複雜封包全展開）](#第六章完整-c-s-客戶端封包目錄184-項)
+6. [第六章：完整 C->S 客戶端封包目錄（186 項索引與複雜封包全展開）](#第六章客戶端封包舊索引含-tcpudp-混列)
 7. [第七章：完整 S->C 伺服器封包目錄（242 項索引與複雜封包全展開）](#第七章完整-s-c-伺服器封包目錄242-項)
 8. [第八章：客戶端靜態資源與快取二進位格式完整規範（`.idd/.idx`、`.i16`、地圖、`*.ssd`）](#第八章客戶端靜態資源與快取二進位格式完整規範iddidxi16地圖ssd)
 9. [第九章：TypeScript 7.1 + Bun 1.4.5 + SQLite 伺服器架構設計與核心參考實作](#第九章typescript-71--bun-145--sqlite-伺服器架構設計與核心參考實作)
@@ -45,7 +45,7 @@
 
 ### 1.3 PE 區段完整性雜湊與防作弊心跳 (`C->S 6`, `C->S 14`, `S->C 18`)
 
-以下為既有規格對 PE 雜湊及常數的推定，尚未完成各呼叫路徑與實機驗證。已檢視的 `C->S 6` 發送函式使用呼叫參數、`C->S 14` 使用全域狀態值，不能僅據發送函式認定這些欄位固定為下表常數：
+四常數值已**實算驗證（2026-12-03）**：以工作區 `CA.exe` 本体重現 `sub_5CF7E1`（＝`dword_91E740[128]` 權重表加權 dword 總和、零回傳1）——① PE Header `file[e_lfanew..+0x800]`＝**`0x3A05FCB7`** ✓；② `.text` raw 段 `[0x1000..0x3A2000]`＝**`0x573479B4`** ✓（＝`sub_5CFD3A` 實際語意：`GetModuleHandleA(nullptr)+1024` 按 **dword 縮放**＝`0x401000` `.text` 起點、`VirtualQuery` 區域 `RegionSize=0x3A1000`——載入映像 bytes＝raw bytes 故同值）；③ 三段和 `sub_5CFA2D`（`.text+.rdata+.data`，`sub_5CF899` 以段名配對取 `PointerToRawData/SizeOfRawData`）＝`0x573479B4+0xCF175D11+0x5E8C8E77`＝**`0x84D8653C`** ✓；④ `.text` 頁對齊 dword 總和（`sub_5CFAE0`，951,296 words）＝**`0x1F00D138`** ✓。CA.exe.c 全檔無 literal 屬正常——常數為外部計算值、非程式字面。**各呼叫路徑亦已完成驗證**：① `C->S 6`（`sub_5D893D` `0x005D893D`）唯一呼叫點 `0x0056C0C8` 以全域參數發送 `a2=*(dword_92AAEC+888)`、`a3=*(dword_92AAEC+892)`＝`CFxApp`（ctor `0x005A28A0` 單例、`a1[222]/a1[223]` 欄位）；兩值於啟動路徑 `sub_5A36C0` → `sub_5A17F0`（`0x005A17F0`）一次性寫入：`[222]=sub_5CFCB5()`（自家 EXE 開檔雜湊）、`[223]=sub_5CFD3A()`（`GetModuleHandleA+1024`＋`VirtualQuery` 區域雜湊）。② `C->S 14`（`sub_5AA9CC` `0x005AA9CC`）第二欄＝`*(dword_974D8C+24)`＝`CMemoryWatcher` dword[6]：ctor `0x005CD102` 寫入 `sub_5CFD3A()`、監視線程 `0x005CD097` 每 `Sleep(0x1F4)`＝500ms 重算——發送為**即時值**，僅在 .text 未竄改時等於下表常數（strictPeCrc 比對前提成立）。③ `sub_5CF937`（PE Header 雜湊）僅供本地補丁器寫/驗（`sub_5CFB29` 寫 `e_lfanew-4` slack、`sub_5CFB7F` 回讀比對），**無網路路徑**；`sub_5CFAE0`（RAM 區 dword 總和）於 `sub_5A47A8` 啟動存 `CFxApp[224]` 基線——CA.exe.c 全檔無讀者（write-only；第四十三輪 dig 定性＝RAM 總和基線惰性殘留：寫者 sub_5A47A8 存後即入自檢、58 處 dword_92AAEC 全掃＋位移/索引雙式零命中、[222]/[223] 雙子僅 C→S6 發送無 +896 兄弟——本進程零消費、行為不可受影响）。**啟動自檢閉環（本輪補驗）**：`sub_5A3320`／`sub_5A2D59` 驗 PE Header（`sub_5CFB7F`）失敗→`ErrCAVirus` 回報，並驗合併雜湊（`sub_5CFC45`）失敗→寫 `CFxApp[208]`（ctor `a1[208]=0` 零位化）；`0x005ACB07` 讀 `dword_92AAEC+832`（＝dword[208]）非零或版本超限→**起 `NewPatcher.exe` 並 `PostQuitMessage`**（強制更新閉環）；slack 寫入者 `sub_5CFB29`／`sub_5CFBEF` 在 CA.exe **零呼叫**（由外部 NewPatcher 寫入）。
 
 | 雜湊項目 | 計算函式 VA | 台灣版 v22 精確常數值 | 傳輸封包與欄位位置 |
 | :--- | :--- | :--- | :--- |
@@ -55,7 +55,7 @@
 | **RAM `.text` 記憶體映射雜湊** | `0x005CFAE0` | **`0x1F00D138`** (`520147256`) | 記憶體斷點 / Inline Hook 偵測 |
 
 * **5 秒週期心跳閉環**：
-  * `0x005AA9CC` 發送 **`C->S 14`**：`[u32 timeGetTime(), u32 全域狀態值]`；單憑此函式無法確定第二欄固定為下列常數或發送週期。
+  * `0x005AA9CC` 發送 **`C->S 14`**：`[u32 timeGetTime(), u32 全域狀態值]`；已驗第二欄＝`CMemoryWatcher` dword[6]（ctor 寫入＋500ms 線程重算 `sub_5CFD3A()`），非常數字面、為即時雜湊（未竄改時等於下表常數）。
   * 現有伺服器在啟用 strictPeCrc 時可檢查第二欄是否等於 `0x573479B4`，並回應 **`S->C 18`**：`[u32 echo_tick_ms, u32 server_val]`（客戶端於 `CStage::sub_4BDBF5` 內計算雙向延遲並重置斷線計時器）。
 
 ### 1.4 動態 Shellcode 虛擬檢查引擎 (`this_4` @ `0x005F288C`)
@@ -69,7 +69,7 @@
 
 ---
 
-> **C→S 36 限制**：舊 Server 曾在未登入、未驗證舊密碼時更新指定帳號密碼；現已一律拒絕該分支，暫不提供密碼變更，並非已完成客戶端協定。Server 仍有其他認證／權限漏洞，不得開放給不可信客戶端。
+> **C→S 36 限制**：舊 Server 曾在未登入、未驗證舊密碼時更新指定帳號密碼；現已一律拒絕該分支，暫不提供密碼變更；客戶端 cmd6009 流程已全定（第三十六輪：無舊密碼欄、本地雙閘 ID格式＋pwd==confirm），原服驗證面不可考。Server 仍有其他認證／權限漏洞，不得開放給不可信客戶端。
 
 ## 第二章：密碼學、校驗碼、對稱串流加密與資料序列化規範
 
@@ -167,6 +167,15 @@
 
 ---
 
+### 2.5 帳號密碼儲存與驗證（伺服器 `accounts.password_hash`）
+
+* **現行格式（scrypt）**：`scrypt$8192$8$1$<salt 16B hex>$<dk 32B hex>`——`node:crypto` 的 `scryptSync`（同步），每帳號隨機 16-byte salt、32-byte 派生金鑰；N=8192/r=8/p=1 為模組常數。選型理由：`Bun.password` 的 argon2id 為 Promise，與同步 handler／`bun:sqlite` 架構不相容；N 低於 OWASP 建議屬已知權衡（主要暴露面是傳輸層 `key_str` 混淆，見 README）。實作 `server/src/db/database.ts`（`hashPassword`/`verifyPassword`），測試 `server/tests/password-storage.test.ts`。
+* **舊格式（固定 salt SHA-256）**：`sha256("BnB_TW_V22_Salt:" + password)` 之 64-hex——以 `timingSafeEqual` 比對，成功登入時**透明升級**為 scrypt 新列；前綴常數永不改變（否則舊列永久失效）。
+* **驗證邊界（fail-closed）**：非 scrypt 且非 64-hex 一律拒絕；空密碼對空雜湊拒絕；scrypt 列的 N 必須為 ≤16384 的 2 冪、r≤16、p≤4、salt 恰 32 hex、hash 恰 64 hex（防被篡改列把驗證變成 DoS）；停權檢查先於密碼驗證（被停權者不消耗 CPU）。
+* **註冊預設與空密碼邊界（第四十三輪 C17 結案）**：`registerNewAccount` 與 `C->S 4` 對空密碼**一律拒絕**——不建帳、回 status 2，與登入自動建帳分支（`authenticateOrAutoCreate`）完全對齊；硬編碼預設值 `bnb1234` 已移除（原預設行為廢止），避免建出可用預設密碼登入的帳號。登入失敗的 per-IP 鎖定見第六章 `C->S 2/11/33` 條目與 README（常數 `LOGIN_*`）。`C->S 4` 現限 login-role 連線（同 2/11/33 家族，channel/shop/game 忽略）並有獨立 per-IP 嘗試預算（`registerAttemptsByIp`，數值同 `LOGIN_*`；**每次嘗試計數、成功不清零**、獨立表——登入成功不重設；鎖定在 scrypt/DB 之前回 `S->C 6 [u8 2]`；fail-open1024 同制）。
+
+---
+
 ## 第三章：TCP 多通道、商城隧道與 MTUDP/P2P 傳輸層協定
 
 ### 3.1 `CPacketSocket` TCP 封包框架與序列號狀態機 (`0x00695E20`..`0x00699F40`)
@@ -243,7 +252,7 @@
 
 Server 另外接受舊版 Server 使用的 `CCRC8(inner, 0)`，以免破壞既有模擬器；這不是已證實的客戶端格式。Server 一次只解析單一完整 frame，不支援 datagram 內多 frame；測試 CRC 不代表身分驗證。`encodeMtUdpFrame` 預設保留舊格式，明確傳 `"client"` 才使用上方客戶端校驗；超過 254 bytes 會拒絕。
 
-**Server 分流限制**：預設 `compat` 先嘗試完整 MTUDP frame，再嘗試 8-byte 舊 relay header 加完整 frame，最後嘗試舊 raw bind／raw relay。這些格式可重疊；例如首 byte 為 5、共 6 bytes 的毀損 frame 可被當作 raw relay，舊 header 校驗失敗亦可能落入 raw bind。CRC 驗證失敗不代表整個 datagram 必然被丟棄；raw 路徑不驗 CRC 或 UID。
+**Server 分流限制**：預設 `compat` 先嘗試完整 MTUDP frame（其內層若為內嵌路由對 `[u32 src, u32 dst, ...]`——0x005EC374 分支——在 mtudp 分流中拆對、claim 後以原 payload 重編碼轉發，見上），再嘗試 8-byte 舊 relay header 加完整 frame，最後嘗試舊 raw bind／raw relay。這些格式可重疊；例如首 byte 為 5、共 6 bytes 的毀損 frame 可被當作 raw relay，舊 header 校驗失敗亦可能落入 raw bind。CRC 驗證失敗不代表整個 datagram 必然被丟棄；raw 路徑不驗 CRC，但來源 UID 聲稱受 claim 政策把關（`world.canClaimUdpUid`：須與該 uid 的即時 TCP session 同位址，未接政策 fail-closed）。
 
 設 `BNB_UDP_DATAGRAM_MODE=frame-only` 時，Login／Channel UDP 均只以單一完整 frame 解析，不執行舊 header 或 raw fallback；可能破壞依賴這些格式的功能。兩種 CRC 仍接受，資料碰巧同時符合 frame 與舊格式時仍按 frame 處理；多 frame 不支援。這不是認證：位址／slot 推測等問題未修復，實際客戶端影響亦未知。詳見 `server/tests/udp-dispatch.test.ts`。
 
@@ -253,7 +262,7 @@ Server 對 inner `[0x00, 0x02]` 和 `[0x00, 0x05]` 的合法單一 frame 原樣�
 
 #### (3) 對戰 P2P / 伺服器 UDP Relay 通道 (`CUDPPeerManBase` `Time_1`, `WM_USER+6 = 0x406`)
 對戰房間內最多 8 名玩家（`slot = 0..7`），支援直接 P2P 或經由伺服器 UDP Relay 中繼：
-* **8-byte Relay 資料差異**：`0x005EC374` 所檢視分支將兩個 `u32 BE` 欄位放在傳給 `0x00693100` 的資料前，故位於 MTUDP 內層；其欄位語意待確認。現有 Server 另支援 `[u32 BE srcUid, u32 BE dstUid] + MTUDP frame` 的舊格式，不能宣稱與該客戶端分支相容。
+* **8-byte Relay 資料差異（已定案）**：`0x005EC374` relay 分支將兩個 `u32 BE` 放在傳給 `0x00693100` 的資料前，故位於 MTUDP 內層——`inner = [u32 BE sourceUid, u32 BE destinationUid, ...原 inner]`（frame＝`[u8 len][pair][原 inner][crc]`）。**語意已釘**：peer 建立時 `sub_5ECD63 → sub_5EC081` 寫入——sourceUid＝本機 uid（全域 `n0xB_0` field95[0]，與 `C->S 148` `-1` 自 sentinel 同值，`sub_4EAB99` 證）、destinationUid＝per-slot peer uid（`CFxContext j[141+slot]`）；與舊外層 `[u32 srcUid, u32 dstUid]` header 同型、僅位置不同（內嵌 vs frame 前）。**Server 現已相容**：mtudp 分流先 `splitMtUdpRelayRoute`（形狀閘：len≥9、首元組0x00＝uid<2^24 高位元組、offset8 ∈ {0x00,0x01,0x04}——ping3B/probe2B 不會誤中）→ claim 闸 source → 以原 payload 重編碼（client CRC）轉發，接收端永不見 pair；dst>0 單播、dst=0 房間廣播（鏡像 legacy-relay）。覆蓋：`udp-dispatch` 三分（split 單元、單播去前綴、claim 拒＋廣播）。
 * **`CUDPPeerManBase` 內層 `inner` 格式 (`0x005EC943` / `0x005ECA87`)**：
   * `[0x00, 0x00, u8 sender_slot, ...]`：P2P 打洞 Ping 請求（對方回 `[0x00, 0x01, u8 my_slot, ...]` Pong）。
   * `[0x04, ...]`：Peer 連線保活控制。
@@ -306,9 +315,12 @@ Server 對 inner `[0x00, 0x02]` 和 `[0x00, 0x05]` 的合法單一 frame 原樣�
       |=== [進入伺服器/頻道選單 CSelectServerStage -> 大廳 CLobbyStage] |
       |--- 11. C->S 10 (請求頻道清單) --------------------------------->|
       |<-- 12. S->C 10 [u8 1, SmartStream(channel2)] + S->C 12 [人數] --|
-      |--- 13. C->S 12 [u8 world, u32 ip, u32 port, u8 ch_idx] -------->| (若跨服則斷線重連頻道服 C->S 5)
-      |<-- 14. S->C 66 / S->C 69 (進入 CLobbyStage，下發房間與玩家列表)-|
+      |--- 13. C->S 10 (選頻 idx) -> S->C 7 [u8 1, u8, u32, u32, u16] ->|
+      |    (重連頻道服後免 C->S 0 直發 C->S 6 交接)                      |
+      |<-- 14. C->S 6 入場 -> S->C 16 大禮包 -> S->C 13 [u8 0] -> 大廳 --|
 ```
+
+> **流程圖勘誤**（依後文已驗證證據）：`C->S 12` 依 decomp `0x004C667A` 為**系統資訊收集結果**（見第六章），非選頻封包；選頻動作為 `C->S 10` 的整數索引形態（str/空與整數索引的解析分歧已收斂：str/空＝世界／頻道清單請求、回 `S->C 10`＋`S->C 12`；≤0xFFFF 小索引＝選頻、回 `S->C 7`，見第六章 `C->S 10` 條目與 `server/README.md`），回應 `S->C 7` 攜攜 ip/port 的導向（`S->C 7` 專節），重連後免 `C->S 0` 直發 `C->S 6`；入場鏈為 `S->C 16` → `S->C 13 [u8 0]` → `CLobbyStage`（`S->C 66/69` 實為 `C->S 64/80` 的階段鎖解鎖回應）。分支 A 的閘道 `C->S 6 → S->C 7 [u8 0]` 版本鏈在本建置**無客戶端證據**（`C->S 6` 全部建構點在重連後的頻道連線、`S->C 7` 無登入階段讀取點），疑為舊版／其他地區序列。
 
 ### 4.2 房間準備 (`CPrepareStageNew`) 與對戰結算 (`CGameStage`) 狀態機
 
@@ -322,15 +334,15 @@ Server 對 inner `[0x00, 0x02]` 和 `[0x00, 0x05]` 的合法單一 frame 原樣�
    * 準備 (`Ready`)：`C->S 88 [u8 ready]` -> 廣播 `S->C 117`。
    * **房主開局 (`Start`)**：房主送出 `C->S 94` -> 伺服器驗證全員已準備且隊伍平衡，產生隨機亂數種子 `random_seed`、掉落物表與出生點，廣播 **`S->C 113`**（切換客戶端進入 `CGameStage`）！
 3. **對戰載入與進行 (`CGameStage`, Router `0x004F672F` + 模式元件 Routers)**：
-   * 目前伺服器將不足 9 bytes 的 `C->S 108` 視為載入就緒，向該連線發送 `S->C 135` 並廣播 `S->C 136`；未在此路徑等待全員。`C->S 107` 在目前 handler 為放置水球，原載入順序說法尚無依據。
+   * 目前伺服器對不足 9 bytes 的 `C->S 108` 仍按載入就緒向該連線發送 `S->C 135` 並廣播 `S->C 136`（防禦路徑、未等待全員）；**第四十五輪起主觸發＝每 session 首個 `C->S 111` 空形（真機載入握手）一次性**，見後文 S→C 135 條。`C->S 107` 在目前 handler 為放置水球，原載入順序說法尚無依據。
    * **水球放置與連鎖引爆**：
-     * 目前伺服器以 `C->S 107` 處理放置水球並廣播 `S->C 138`；`C->S 109` 處理水球狀態／位置，尾端 u16 的客戶端意義仍待確認，詳見索引。
+     * 目前伺服器以 `C->S 107` 處理放置水球並廣播 `S->C 138`；`C->S 109` 處理水球狀態／位置；尾端 u16＝計時量已定（0＝即時引爆、非零＝延遲 ms——客戶端五個建構點寫 0/300 或 `2*(100-clock)`/`1200*i/1000-2*clock`），詳見索引。
      * 伺服器有計時與連鎖引爆路徑；原先將 `C->S 113/131` 和 `S->C 139/156/158` 直接對應爆炸的說法未經充分核實，不應作為封包規格。
    * **受困、救援與死亡**：
-     * 玩家觸碰水柱送出 `C->S 118`（狀態：受困水泡 `Trapped`）-> 廣播 **`S->C 140`** / **`S->C 141`**。
-     * 同隊觸碰水泡送出 `C->S 118`（狀態：救援 `Saved`）-> 廣播 **`S->C 142`**；敵隊觸碰或水泡逾時破裂送出 `C->S 118`（狀態：`Die`）-> 廣播 **`S->C 141`**。
+     * **已更正（`C->S 118` 定案批）**：受困/救援/死亡 **不是** `C->S 118` 上報——118 全 decomp 恰4個建構全是水球子動作（見 `C->S 118` 詳行）。伺服器端受困/救援走 **`C->S 113`**：`0x2 PlayerTrapped [u32 bombOwnerSlot, u32 trapDurationMs]` 置 `trapped`、`0x1 TrappedUpdate [u32 mask, u32 dur]` 同步，同隊/刺蝟救援於113 位移處理內判定，廣播為 `S->C 144` 鏡像（死亡另見幽魂 `S->C 175` 等）。
+     * 舊稱「`C->S 118` 狀態 `Saved`/`Die` → `S->C 142`/`S->C 141`」不成立：`S->C 140/141/142` 實為推送方塊/拾取回廣播/坐騎（另見各自行），與受困語意無關；權威行為見 §(3) `C->S 113`（16 子碼）與 `S->C 144`。
    * **勝負判定與結算 (`CStageClear`)**：
-     * 當僅剩單一隊伍存活、怪物全滅或時間歸零（`C->S 120` 平手），伺服器計算經驗值 (`EXP`)、金幣 (`Lucci`) 與段位積分，廣播結算資料以及 **`S->C 160` / `S->C 161`**（`S->C 150` 在已檢視闖關元件為同步請求，非結算明細），更新 SQLite 角色戰績後，於玩家送出 `C->S 150` 時帶回 `CPrepareStageNew`！
+     * 當僅剩單一隊伍存活、怪物全滅或時間歸零（`C->S 120` 平手，僅限伺服器時鐘已到期），伺服器計算經驗值 (`EXP`)、金幣 (`Lucci`) 與段位積分，廣播結算資料以及 **`S->C 160` / `S->C 161`**（`S->C 150` 在已檢視闖關元件為同步請求，非結算明細），更新 SQLite 角色戰績後，於玩家送出 `C->S 150` 時帶回 `CPrepareStageNew`！
 
 ---
 
@@ -604,42 +616,43 @@ str user_id                 // 目標玩家名稱
 
 ### 6.1 `C->S` 客戶端封包快速索引表（舊版，含 UDP）
 
-> **欄位標記說明**：資料源自先前 `CA.exe.c` 呼叫點索引，包含尚未重新確認或 TCP／UDP 混列的項目。常規 TCP 封包開頭為 `u16 opcode`，表中欄位不含此欄；`SEND_SHOP`、`SEND_GUILD` 表示不同傳輸路徑。分支及相互矛盾處請以 [opcode 索引](server/OPCODE_CATALOG.md) 的直接抽查與來源為準。
+> **欄位標記說明**：資料源自先前 `CA.exe.c` 呼叫點索引，包含尚未重新確認或 TCP／UDP 混列的項目。常規 TCP 封包開頭為 `u16 opcode`，表中欄位不含此欄；`SEND_SHOP`、`SEND_GUILD` 表示不同傳輸路徑。分支及相互矛盾處請以 [opcode 索引](server/OPCODE_CATALOG.md) 的直接抽查與來源為準（第四十六輪註：A6/A7 缺失軸已閉環——子 opcode 分歧項全數定案或不可考界定；欄位形以 catalog evidence 為準、TCP／UDP 混列注記保留）。
 
 | C->S Opcode | 客戶端發送函式 VA 與寫入欄位序列（不含首欄 `u16 opcode`） | 封包業務語義說明 |
 | :--- | :--- | :--- |
 | `0` (`0x0000`) | `0x005A1E40:[u32 × 4, if sub_5CDBF2(4): u32]` | 主連線快取同步；第 5 個欄位為條件式，詳見來源索引。 |
-| `1` (`0x0001`) | `0x004E9554:[u8 u8 u8 u8 u16 u16 u8 u8]` | UDP P2P 遊戲移動與狀態封包 (`0x4E9554`) |
+| `1` (`0x0001`) | `0x004E9554:[u8 u8 u8 u8 u16 u16 u8 u8]` | UDP P2P 遊戲移動與狀態封包 (`0x4E9554`，`CSendPacketUDP` 家族)。**TCP `C->S 1` 本 build 無已知建包點**（`CSendPacket*` ctor 全家族＋set-opcode 路徑掃描為空），伺服器併入心跳族 no-op。 |
 | `2` (`0x0002`) | `0x005D8BD8:[u8 cnt, cnt × (key_str(id) key_str(pw) [str otp u8 flag] 或 u32 len raw(len)), raw(16), u32]` | 主登入 / 同機多帳號認證；方括號為條件分支，不等於所有版本皆會發送。 |
-| `3` (`0x0003`) | `0x00496AA6:[str u8] \| 0x00498367:[str]` | 帳號 ID／對話框查詢；不同呼叫點欄位不同。 |
+| `3` (`0x0003`) | `0x00496AA6:[str u8] \| 0x00498367:[str]` | 帳號 ID／對話框查詢；不同呼叫點欄位不同。伺服器 `case 3` 依 ID 存在性回 `S->C5` `[status]`（空=2、exists=1、!exists=0）。 |
 | `4` (`0x0004`) | `0x00496D15:[u8, 分支式 str/u8] \| 0x004985CD:[str str str str str u8]` | 新帳號／使用者對話框提交；不得假設所有分支的固定欄位完全相同。 |
 | `5` (`0x0005`) | `0x0056AF39:[u8 u32 (if sub_5CEA88(6): u16)]` | 伺服器／頻道切換請求；伺服器目前按不同格式處理。 |
 | `6` (`0x0006`) | `0x005D8879:[u8 cnt, cnt×[str u32]] \| 0x005D893D:[u8 cnt, cnt×[str u32 u32], u8, u32 a2, u32 a3] \| 0x005D8A3F:[u8 cnt, cnt×[str u32], u8] \| 0x004C55BA:[u8, cnt×[str u32]]` | 進入閘道／頻道帳號交接；4 個呼叫點與 3 種形狀詳見 6.2。 |
 | `7` (`0x0007`) | `0x005A885A:[str] \| 0x005D090B:[str]` | 客戶端當機文字資訊通報：分別讀取 `CA_Crash_info.nfo` 與 `Crash_CA.dmp.log`。 |
 | `8` (`0x0008`) | `0x005D06FA:[u8 u32 raw(N)] \| 0x005D137C:[u8 u32]` | 客戶端當機檔案通報：標誌 1 附分塊長度與內容；標誌 0 附 u32。 |
 | `9` (`0x0009`) | `0x004B94A6:[u32] \| 0x00566E08:[u32] \| 0x005B21B5:[u32]` | Web 登入 / 伺服器選單查詢請求 (`[u32 client_ver_or_flag]`) |
-| `10` (`0x000A`) | `0x00563721:[str] \| 0x00567400:[] \| 0x005B2878:[str]` | 請求世界/頻道清單 (`multisvr` / `channel2`，可帶世界名 `str`) |
+| `10` (`0x000A`) | `0x00563721:[str] \| 0x00567400:[] \| 0x005B2878:[str]` | 請求世界/頻道清單 (`multisvr` / `channel2`，可帶世界名 `str`)；伺服器對空/字串負載回 `S->C 10`＋`S->C 12` 清單，僅 ≤0xFFFF 小索引走 `S->C 7` 導向 |；第四十五輪＝全 decomp 無 4-byte idx 建構器（唯三建構 [str]/[]、動態 opcode10＝0、set-opcode10＝0）——idx 路徑為防禦面、選頻觸發形態待真機首包抓包
 | `11` (`0x000B`) | `0x005D85A0:[key_str(0x11223344) key_str(0xAABBCCDD) raw(16) u32]` | 台灣樂豆 Beanfun Web `GI=` Token 登入請求（詳見 6.2） |
 | `12` (`0x000C`) | `0x004C667A:[u8 status, if status=1: str str str str str u32 u32]` | 客戶端系統資訊收集結果；失敗時僅狀態 byte。 |
 | `13` (`0x000D`) | `0x004BF661:[] \| 0x004C1944:[]` | 離開頻道大廳返回伺服器/頻道選單 |
 | `14` (`0x000E`) | `0x005AA9CC:[u32 u32]` | 心跳與狀態回報：第二欄在發送函式中讀自全域狀態，固定值及週期須依呼叫上下文確認。 |
 | `16` (`0x0010`) | `0x004A3E36:[str] \| 0x004AD598:[str]` | 查詢好友 / 社群成員狀態 (`[str target_id]`) |
+| `18` (`0x0012`) | （無） | **本 build 無已知 TCP 建包點**（ctor 全家族＋set-opcode 路徑掃描為空）；伺服器併入心跳族 no-op。注意 `S->C 18` 為心跳回應（回 `C->S 14`），方向不同。 |
 | `20` (`0x0014`) | `0x004AD598:[str target, str text]` | 聊天上下文之對象與訊息提交；目標／文字語意依上下文推定。 |
 | `21` (`0x0015`) | `0x004B4F83:[u16 u32 str u8] \| 0x004DB16C:[u16 u32 str] \| 0x0055AAF0:[u16 u32 str u8] \| 0x005E9F86:[u16 u32 str]` | 聊天訊息發送（大廳 / 備戰室 / 交易室 / 對戰中，詳見 6.2） |
 | `22` (`0x0016`) | `0x0044E8A1..0x004F18E1:[u8 slot, str emo_code]` | 角色表情符號 (`Emotion`) 觸發廣播（共 7 處呼叫點） |
 | `27` (`0x001B`) | `0x0059A700:[u32 u16]` | 動態公會圖示資料請求；ID／版本語意依呼叫上下文推定。 |
-| `28` (`0x001C`) | `0x0059B5A2:[u32 u16]` | 動態圖示版本分支回報；具體協定用途待驗證。 |
+| `28` (`0x001C`) | `0x0059B5A2:[u32 u16]` | 動態圖示版本分支回報（唯一建構點；呼叫者 `0x0059D0D4` 於收到版本高於本地 `(int)a3 > v8[18]` 時觸發，用途已證）。伺服器另解讀為「擁有者裝備／公會徽章」雙語意：非擁有且非公會或槽位 >12 一律忽略（防版本回報清空裝備，見 `server/README.md`）。 |
 | `29` (`0x001D`) | `0x0046BABD:[str str]` | NexonClub 對話框提交；第二字串可依條件以 MD5 處理。 |
 | `31` (`0x001F`) | `0x005D8494:[u8 cnt, cnt×[key_str(0x11223344) key_str(0x44332211)]]` | 多帳號 (`1P/2P`) 追加憑證驗證請求 (`0x5D8494`) |
 | `32` (`0x0020`) | `0x0055FB0B:[u8 cnt, cnt × [str u8 u32]]` | `CEKeyDlg` 動態密碼挑戰回覆；伺服器目前按身分預檢解析。 |
 | `33` (`0x0021`) | `0x00561394:[u8 cnt, u8 random, cnt × [key_str(id) key_str(pw) str otp u8 flag]]` | `CEKeyDlg` 動態密碼登入提交；伺服器目前未消耗每組後段欄位。 |
-| `34` (`0x0022`) | `0x0049A5CA:[u8 str] \| 0x0049A7F4:[u8 str]` | 使用者對話框 ID／PT ID 檢查（兩個 UI 分支；具體欄位語意待確認）。 |
-| `35` (`0x0023`) | `0x0049AB07:[str str str str str u8 str str]` | 新使用者／PT 對話框提交；各字串語意待確認。 |
-| `36` (`0x0024`) | `0x0049B6E4:[str str u8]` | 新使用者／PT 對話框字串提交；用途待確認。 |
+| `34` (`0x0022`) | `0x0049A5CA:[u8(0) str] \| 0x0049A7F4:[u8(1) str]` | **已定案＝ID 可用性檢查（`CNewUserWithPTDlg` RTTI 新使用者註冊彈窗）**：branch0（cmd **6001**、edit `this+172`、字串鍵 `DescID`/`LO_Bt_IDCheck`）＝一般 ID 檢查；branch1（cmd **6007**、edit `this+2092`、`DescPTID`/`LO_Bt_IDCheckPT`）＝**PT ID** 檢查；str＝輸入 ID，送前本地 `sub_5C8E09` 格式驗證（失敗 `ErrWrongId`/`NotValidID2` 不送包）。伺服器共用35字串解析、首 u8 誤當 str 長度（known-divergence，回 S→C59 exists 檢查）；PT 全形未識別（僅 RTTI/按鈕名佐證）。 |
+| `35` (`0x0023`) | `0x0049AB07:[str id, str pwd, str ptId, str echoA, str echoB, u8 gender, str g1, str g2]` | **已定案**：str1-3＝edit `+172`(ID)/`+812`(密碼)/`+2092`(PT ID)；echoA/B＝**S→C46 status2 所附5字串中的2個**（觸發鏈＝`CLoginStageChina::sub_5654E8` 分派 n12==46 → `sub_563359` byte==2 讀5串、`sub_460316` 比對通過後才送）；u8＝`*(this+1780)==4`（cmd **6004/6005** 切換的二態選擇，`NewUserDlgGender` 語境、0/1）；g1/g2＝全域 `n0xB_0` field279/285 快取字串（來源未完全釘）。伺服器僅讀前3串（ID 判 exists 回 S→C59）。 |
+| `36` (`0x0024`) | `0x0049B6E4:[str pwd, str ptId, u8 gender]` | **已定案（cmd 6009）**：str1＝edit `+812`（密碼）、str2＝edit `+2092`（PT ID）、u8＝同35 的 `+1780==4` 二態旗標；送前 gate＝ID 格式 `sub_5C8E09` ＋ **密碼(+812)==確認(+844)**（`sub_4847FE` 失敗顯示 `DescPwdConfirm` 不送）→ 置 `+4556=1`。舊伺服器把 str1 當新密碼做無認證變更——**已 fail-closed**（一律回 S→C59「密碼變更功能尚未開放」）。 |
 | `37` (`0x0025`) | `0x00529AFB:[u8(11) u32(0)]` | 舊版商城開啟請求（當隧道旗標未啟用時之回退封包） |
 | `38` (`0x0026`) | `0x00529D8E:[u8 mode, u8 cnt, cnt×[str id, u32 key], u8 flag, u32 ver SEND_SHOP]` | 商城隧道登入憑證握手順序包（緊隨 `S->C 0` 後發送，詳見 6.2） |
 | `40` (`0x0028`) | `0x004A29A1:[u8(0)]` | 權限管理器初始化請求。 |
-| `44` (`0x002C`) | `0x00551AE2:[u8 u32 u32]` | 任務視窗選擇／操作；各欄位業務意義仍待核對。 |
+| `44` (`0x002C`) | `0x00551AE2:[u8 u32 u32]` | 任務視窗領取（唯一建構 `CQuestWnd::sub_551AE2`，已證）：`u8`＝CQuestWnd+304 選擇索引（與 quest 表查表索引同源，伺服器解讀為1P/2P 玩家索引）、`u32#1`＝查表任務 id（`>0` 閘）、`u32#2`＝點擊清單槽 `n1002-1003`（0..19）；客戶端本地標記已領並重整視窗。 |
 | `46` (`0x002E`) | `0x00495C32:[str str str]` | 找回密碼對話框提交；第二字串可依條件以 MD5 處理。 |
 | `64` (`0x0040`) | `0x004A48F2:[u16]` | 查詢指定頻道詳細資訊 |
 | `65` (`0x0041`) | `0x005495CD:[u8 str str u8 str u8 str u16 str u8]` | 個人小屋 (`MyRoom`) 裝潢與個人檔案儲存 (`0x5495CD`) |
@@ -676,26 +689,26 @@ str user_id                 // 目標玩家名稱
 | `97` (`0x0061`) | `0x004AD598:[str ...]` | 公會/好友批次名單同步 |
 | `98` (`0x0062`) | `0x004B8E1D:[u8]` | 觀戰席切換請求 |
 | `99` (`0x0063`) | `0x004B24F6:[u8 slot, u16 cnt, cnt×[u32 u32 u32]]` | 備戰室穿戴特效/功能道具組同步（詳見 6.2） |
-| `100` (`0x0064`) | `0x00558142:[u8 action, if action=3: 報價資料]` | 交易舞台動作；客戶端可送 5，伺服器尚未專門處理。 |
+| `100` (`0x0064`) | `0x00558142:[u8 action, if action=3: 報價資料]` | 交易舞台動作（第四十六輪定案：0/1=重設族、2=取消、3=報價、5=最終確認、255=錯誤）；`ServerExchangeAction`＝RESET/CANCEL_LOCK/CANCEL(2)/SUBMIT_OFFER(3)/FINAL_CONFIRM(5)/ERROR_NOTICE(255)。 |
 | `101` (`0x0065`) | `0x0055B5B0:[str]` | 交換階段對話或取消交易原因 |
 | `103` (`0x0067`) | `0x0054467A:[u8 u8]` | 個人小屋拜訪權限切換 |
-| `104` (`0x0068`) | `0x004BE3C5:[u16 u32 u8]` | 舊規格稱進房邀請回覆；舊 Server 房間管理分支未驗證權限，現一律停用，客戶端語意待核實 |
+| `104` (`0x0068`) | `0x004BE3C5:[u16 dispIdx, u32 roomUid, u8 cmd]` | **客戶端語意已定＝CAdminPopupDlg「Admin Popup Dlg」房間清單 GM 彈窗**（decomp：房間清單點擊 `sub_4C126E` 取條目 `(u16@+44 dispIdx, +68 roomUid)` 開窗，`sub_4BE663` 4 列自繪 y=0/21/42/63、control514 游標命中列＝cmd **0..3**、單一發送點；helper 校準 `sub_695650`=u16/`sub_695670`=u32/`sub_695630`=u8）。**4 列＝檢舉事由類別（第三十六輪定案）**：ctor 字串鍵 **BangPok/Trick/Lechery/Etc**→this+132/138/144/150（text 資源 dword_929D68 查表、`sub_4BE7C0` 依序繪製）——**第4 列＝Etc 其他類**，舊映射關房/重設/警告與字串鍵不符已更正；未驗證 GM 權限，現一律停用（fail-closed，`packet-router` pin） |
 | `105` (`0x0069`) | `0x00476AD6:[str target_id, u16 reason_code, u8 flag, str evidence]` | 系統檢舉不當言行封包 (`0x476AD6`) |
 | `106` (`0x006A`) | `0x0049DC34:[]` | 動態圖示快取 (`fxdynimginfo`) 重新請求 |
 | `107` (`0x006B`) | `0x004E8AEF:[u8 slot, u32 uid, u8 x, u8 y, u8 pwr, u8 flg, (flg&0x20: u8 u8 u8 u16)]` | **放置水球 (`PlaceBomb`, `0x4E8AEF`)**（詳見 6.2） |
 | `108` (`0x006C`) | `0x004E8DC1` 透過虛擬方法寫 tag 與 6 個欄位；欄位寬度依現有寫入器推定 | 水球移動快取路徑；伺服器另將不足 9 bytes 視為載入就緒，該客戶端函式並非空負載 |
-| `109` (`0x006D`) | 已檢視 `0x00443339`、`0x004EE238` 等：`[u16, u8, u8, u16]` | 水球位置／狀態回報；末欄見 0、300 和運算值，具體語意待確認；伺服器以零／非零分支，非相容性證明 |
+| `109` (`0x006D`) | 已檢視 `0x00443339`、`0x004EE238` 等五建構點：`[u16 bombUid, u8 x, u8 y, u16 tail]`（6B；送包 helper 校準＝`sub_695650` writeU16／`sub_695630` writeU8，以 `C->S 114/116` 已定案反推） | 水球位置／狀態回報；**tail 已定＝計時量**：0＝即時引爆（`sub_4EC6AE` 之外的137 subType0 路徑）、非零＝延遲 ms（字面 300 或 `2*(100-clock)`／`1200*i/1000-2*clock`，共用 `dword_929D6C+72` 時基）；伺服器零／非零分支引爆／落位，並轉播 `S->C 139` mode0 落地（見139行） |
 | `110` (`0x006E`) | `0x004E8D41:[]` | 離開對戰返回備戰室請求 |
 | `111` (`0x006F`) | `0x004E8BEA:[]` | 對戰開始計時器同步確認 (`GameStartAck`) |
 | `112` (`0x0070`) | `0x004E8C5B:[]` | 對戰每秒幀同步心跳 |
 | `113` (`0x0071`) | `0x00449AAA..0x0051D02B:[u8 (sub_op<<4)\|slot, u16 px, u16 py, ...]` | **對戰核心玩家動作多工封包（子動作碼和方向性差異詳見來源索引；不可假定與 `S->C 144` 鏡像對稱）** |
-| `114` (`0x0072`) | `0x0050EA21:[u16, u16, u16 cnt, cnt×[u8, u8]]` | 已檢視闖關元件回報；欄位語意待核對。Server 按 u32×2 讀每筆，與客戶端不同；短負載不再觸發結算 |
-| `115` (`0x0073`) | `0x005193BA / 0x0051C412:[u16, u16]` | NPC 物件事件；欄位語意待確認，Server 簡化為傷害 |
-| `116` (`0x0074`) | `0x00518C4F:[u8, u16]` | NPC 物件事件；欄位語意待確認，Server 簡化為傷害 |
-| `117` (`0x0075`) | 選定客戶端物件路徑 `[u16, u16 event, 分支負載]`；見子碼目錄 | 地圖／腳本物件事件；Server 在 Game 暫不處理，非 Game 另作巨集 |
-| `118` (`0x0076`) | `0x004EA34D..0x004EA4E1:[u8 slot, u8 killer_or_savior, u8 x, u8 y, u8 state, ...]` | 玩家受困水泡 (`Trapped`) / 窒息死亡 (`Die`) / 隊友救援 (`Save`) 上報 |
+| `114` (`0x0072`) | `0x0050EA21:[u16 p1, u16 p2, u16 cnt, cnt×[u8 colX, u8 rowY]]` | 已檢視闖關元件回報。**已定案**：每筆＝空格座標對（`sub_4E10A1` 資格、上限195、亂序）；p1/p2＝**事件目標物件中心像素座標 (x, y)**（`CStageClearComponent::sub_50E3F0` 於地圖腳本事件 n4==4 快取：prop3→`sub_45B3E1`＝(`sub_45B215` x, `sub_45B24D` y)、÷40 即格座標；寫入條件＝目標 `v11[1]∈{3,8}`（類別標記未識別）且 prop12 連結 ref 非空，否則維持 ctor 初值 **(1,1)**；事件來源 `CMapScriptStageClear::sub_50D306` type1→code4）。Server 解析已由 u32×2 修正為 u8 對；短負載不再觸發結算 |
+| `115` (`0x0073`) | `0x005193BA / 0x0051C412:[u16 uid, u16 攻擊參數]` | **已定案**：NPC 攻擊事件（`CGONpcAttackMon`；script event9 鏈 `sub_51C592`/`sub_51A290` case9→vtable+276；轉攻擊態27..30＋`timeGetTime` 冷卻）。第一欄＝物件 uid（`vtable+160` getter，證據：與 `sub_579EE3(global,uid,1)` 同用）；第二欄＝攻擊參數（腳本事件9 參數），是否＝玩家席位**未證**——Server 簡化為傷害＋席位/40px 鄰格閘（保守 fail-closed） |
+| `116` (`0x0074`) | `0x00518C4F:[u8 uid, u16 攻擊參數]` | **已定案**：同115 攻擊事件（`CGONpcAttackMon`，無閘無冷卻）；第一欄＝物件 uid（`vtable+160`）、第二欄＝攻擊參數（是否席位未證）；舊規格表次序（u16,u8）已更正為 u8,u16；Server 簡化為傷害＋席位/鄰格閘（保守 fail-closed） |
+| `117` (`0x0075`) | 選定客戶端物件路徑 `[u16, u16 event, 分支負載]`；見子碼目錄 | 地圖／腳本物件事件；Server 在 Game 暫不處理，非 Game 另作巨集；第三十七輪架構界定＝非缺口 |
+| `118` (`0x0076`) | `0x004EA34D..0x004EA4E1` 恰4建構 `[u8 slot, u8 sub_op(1..4), ...]`（子碼負載見 `C->S 118` 詳行） | 水球子動作：1 放彈→`S->C 138`、2 NPC 地圖事件→`S->C 181`、3 引信→`S->C 138`、4 `CGOSealBomb`→`S->C 180`；**非**受困(`Trapped`)/死亡(`Die`)/救援(`Save`)上報（舊標籤已更正——那些走 `C->S 113`） |
 | `119` (`0x0077`) | `0x00522107..0x005223AF:[]` | 劇本模式 (`Scenario`) 關卡觸發器完成 |
-| `120` (`0x0078`) | `0x004E8CCC:[]` | 平手 (`Draw`) / 時間歸零同步請求 |
+| `120` (`0x0078`) | `0x004E8CCC:[]` | 平手 (`Draw`) / 時間歸零同步請求（僅限伺服器時鐘已到期才結算） |
 | `121` (`0x0079`) | `0x0044B89A:[u8 slot, u8 item_type, u8 dir]` | 使用快捷欄消耗道具（針、盾牌、雷達、飛鏢等） |
 | `122` (`0x007A`) | `0x0044E413:[u8 slot, str item_or_code]` | 觸發特殊道具字串事件 (`0x44E413`) |
 | `123` (`0x007B`) | `0x0044B65D:[u8 slot, u8 ship_type, u8 reason]` | 搭乘坐騎 / 受擊脫離坐騎（貓頭鷹、烏龜、飛碟、坦克等） |
@@ -710,8 +723,8 @@ str user_id                 // 目標玩家名稱
 | `133` (`0x0085`) | `0x0050CC40:[u8 slot, u32 total_lucci, u32 cnt, cnt×[u8 x, u8 y]]` | 場內金幣 (`Lucci`) 拾取結算上報 (`0x50CC40`) |
 | `134` (`0x0086`) | `0x004E8E54:[]` | 觀戰者結算同步確認 |
 | `135` (`0x0087`) | `0x004EA8FA:[u32 u32 u32 u32 u32]` | 對戰防作弊記憶體能力值摘要上報 (`0x4EA8FA`) |
-| `136` (`0x0088`) | `0x00578D03:[u16 seq, raw(20) hash_or_state]` | 抓兔子 / 特殊模式 20-byte 狀態雜湊上報 (`0x578D03`) |
-| `137` (`0x0089`) | `0x00579EE3:[u16 event_id, u32 score]` | 特殊模式分數/獎勵事件 |
+| `136` (`0x0088`) | `0x00578D03:[u16 seq, raw(20) hash_or_state]` | `CNetSyncMan` 22B 同步遙測上報：伺服器 ≥20B 純解析不扣血，短形落入怪物傷害解讀（同 `115/116` 閘）——舊表「抓兔子狀態雜湊」標籤與伺服器行為不符 |
+| `137` (`0x0089`) | `0x00579EE3:[u16 event_id, u32 score]` | 伺服器解讀為怪物攻擊短形（同 `115/116` 閘）——舊表「特殊模式分數/獎勵事件」標籤不符；已定案＝物件摧毀通知 [u16 objId, u32 nParam]（sub_579EE3、log「Destroyed object called destroy again」、nParam 全呼叫點=1）——我方保守解讀維持、行為改動歸 A14 |
 | `138` (`0x008A`) | `0x004E9C99:[u8 mode, u8 cnt, cnt×[u8 x, u8 y]]` | 批次地圖方塊狀態同步 |
 | `139` (`0x008B`) | `0x004FAF56:[u8 wave, u8 st, u8 a, u8 cnt1, cnt1×u8, u8 cnt2, cnt2×[u8 u8 u8]]` | 怪物模式關卡波次完整狀態同步 (`0x4FAF56`) |
 | `140` (`0x008C`) | `0x004FB764:[u8 box_idx]` | 怪物掉落寶箱開啟請求 |
@@ -726,6 +739,7 @@ str user_id                 // 目標玩家名稱
 | `149` (`0x0095`) | `0x0057BEF6:[u8 peer_slot]` | 請求伺服器切換為 UDP Relay 中繼模式 |
 | `150` (`0x0096`) | `0x004D18B3:[]` | 結算畫面結束返回備戰室確認 (`ReturnToRoom`) |
 | `153` (`0x0099`) | `0x0050E705:[u8 slot, u8 flag_a, u8 flag_b]` | 回應 `S->C 266` 之隊伍過關/復活狀態回報 (`0x50E705`) |
+| `255` (`0x00FF`) | （無） | **本 build 無已知 TCP 建包點**（同 `1`/`18` 掃描）；伺服器併入心跳族 no-op（keepalive）。 |
 | `261` (`0x0105`) | `0x004C99DC:[]` | 客戶端熱鍵與偏好設定同步請求 |
 | `269` (`0x010D`) | `0x00536555 / 0x0053885C / 0x00589DB9:[u8 flag SEND_SHOP]` | 進入商城查詢樂豆點數 (Cash) 與保管箱 (`SEND_SHOP`) |
 | `270` (`0x010E`) | `0x0058EAEF:[u32 shop_item_id, u32 tier_idx SEND_SHOP]` | **商城單一商品購買請求 (`CShopStageNew` -> 回應 `S->C 199 [u8(0), raw(8) VariantTime]` `0x0058EBFE`)** |
@@ -756,7 +770,7 @@ str user_id                 // 目標玩家名稱
 | `298` (`0x012A`) | `0x0047F58F:[str member_id, u8 op] \| 0x005E415C:[str id, u8 op]` | 訊息／通知路徑請求；所檢視呼叫點分別附 u8 0 或 1。 |
 | `299` (`0x012B`) | `0x0047FDCB:[str, u32]` | 訊息列表選取項目操作；伺服器另有公會加入分支。 |
 | `300` (`0x012C`) | `0x0047F5F7:[str]` | 訊息對話框批次操作；伺服器另有空負載退出公會分支。 |
-| `301` (`0x012D`) | `0x004C99DC:[]` | 大廳條件式空通知；具體用途待確認。 |
+| `301` (`0x012D`) | `0x004C99DC:[]` | 大廳條件式空通知（全 .text 唯一建構＝ctor3 空形，`CLobbyStage::sub_4C99DC` 內，閘＝`sub_5CDBF2(1)` 且掃描全域 `dword_971BE4` 每槽狀態 byte ≥7（slot0/1）；同函式另發 `C->S 12` 與 LoadingChannelInfo）；**已定結構＝公會階段建置時「本地玩家旗標(LocalPlayerFlag) 滿格」空通知**：觸發鏈＝`CLobbyStageGuild::sub_4C0E47` → `CLobbyStage::sub_4C99DC` 尾段，閘＝`perm(1)`（`sub_5CDBF2(1)`）且 `∃lp∈{0,1}: dword_971BE4[lp] ≥ 7`（**字面7**——UI 滿格閾 `sub_443C0F()=perm(12)?1:7` 不影響此閘）；`dword_971BE4[lp]`＝1P/2P 本地玩家旗標值，寫入者＝**S→C123** `cnt×[u8 lpIdx, u8 statusVal]`（`sub_4B956B`）、**S→C16** 首二欄（`sub_4BB82A`）、對戰內玩家同步 `0x004F2F8B`；UI＝`sub_5B3165`（值顯示、≥閾→滿格旗標）。旗標值域（0..7）業務名稱未識別（需實機/原廠語意）；字串形態無任何客戶端建構（伺服器公會公告面為 server-only）。 |
 | `302` (`0x012E`) | `0x004BC236:[]` | 情侶系統狀態查詢 |
 | `303` (`0x012F`) | `0x004BB107:[u8] \| 0x005382EA:[SEND_SHOP] \| 0x0055195E:[u8]` | 商城活動簽到 / 頁面請求 |
 | `304` (`0x0130`) | `0x005BA82D:[u8 op, str target_id, str msg]` | 情侶戒指求婚 / 紀念日留言操作 (`0x5BA82D`) |
@@ -818,11 +832,11 @@ str user_id                 // 目標玩家名稱
   u32 login_mode_flag                         // 啟動旗標
   ```
 * **`C->S 6` —— 跨閘道/進入頻道憑證交握與 PE 區段完整性驗證（4 處不同發送點）**：
-  已列出 4 個呼叫點、3 種形狀；不能單憑剩餘長度保證所有輸入均能精確識別。`0x5D893D` 的最後兩個 u32 是函式參數，其用途與值必須追蹤呼叫者。預設相容模式的 token 驗證失敗不會阻止帳號進入；token 已改用密碼學隨機數生成非零 32 位值，比對函式拒絕零，相容模式不消耗、不驗期限，兩種模式皆未限制嘗試次數。選頻時不再替換已送出的 key，只在所有記錄屬於該登入連線時更新目標；其他情況仍回成功但不更新。`C->S 6` 的完整格式現以 nickname、UID 和 key 作選頻提示，但比對失敗仍可能進入預設頻道；頻道連線重入亦未解。這些均不能作為安全認證，詳見 `server/tests/channel-handoff-observations.test.ts`：
-  預設相容模式現在會在自動建帳前檢查每個經 1–2 限制後處理的帳號的非空字串及至少一個 u32，缺少欄位的初次交接會斷線。初次交接帳號的載入與自動建帳在同一資料庫交易中處理：若有帳號無法載入、處於停權或 UID 重複，就拒絕入場並回滾此次新建的帳號與新手道具；同連線重入也檢查停權。這不驗證身分，交易也不涵蓋後續大廳／網路操作；其他路徑及已在線連線的停權執行未全面驗證，格式歧義仍在。
-  預設相容模式同連線 C→S 6 重入只在頻道連線選頻階段、無房間且原帳號索引仍指向該連線時處理；必須保留帳號數量與順序，否則忽略。此限制不驗證首次交接，選頻回成功但記錄未更新的問題仍在。可讀取到 PE 欄位時，strict CRC 檢查已移至自動建帳前；短格式缺少 PE 欄位仍可通過，即使啟用 strict，亦不可用作驗證或安全防線。
-  實驗性 `BNB_STRICT_CHANNEL_HANDOFF=true`（預設 `false`）只接受頻道連線初次交接的精確完整格式：逐項比對 nickname、UID、非零 key、未停權帳號，要求所有帳號數量、順序、目標及 S→C 4 核發批次一致，從核發時間起 120 秒內有效。全數通過才整批消耗，失敗不部分消耗、不自動建帳；消耗後即使後續送包失敗也不回復，需重新登入。短格式會被拒絕，同連線重入不支援。實機相容性尚未驗證。此選項只檢查 C→S 6，不處理其他不安全的入口、無速率限制的 32 位 key 或未加密傳輸，不能作為公開部署的安全保證。要求斷線後不再派送同一 TCP 資料區塊中後續已解碼封包；詳見 `server/tests/strict-channel-handoff.test.ts`。
-  `0x00566E08` 把 S→C 4 的第四個 u32 存入 `5D92B6`（位置 95），在後續字串及 u8 後讀取另一個 u32 存入 `5D9300`（位置 97）；`0x005D893D` 分別透過 `5D92A8`、`5D92F2` 取出並寫為 C→S 6 第一／第二 u32。Server 的 S→C 4 分別寫入 UID／session key；預設相容模式完整格式的交接現比對 nickname、第一個 u32 UID 和第二個 u32 key 以決定選頻提示，兩人時要求相同目標，但不會以此拒絕未授權交接。短格式的舊式 token 提示僅在符合已觀察結構、所有帳號對應不同 UID 且目標一致時採用，避免 login ID 與 nickname 碰撞時採用其他帳號的目標；所檢視客戶端短格式的 u32 同樣取自 `5D92A8`（UID 欄），未證實是 token。短格式與被截斷的完整格式可能無法區分，提示失敗不阻止入場。這是所檢視路徑的對照，不代表所有客戶端連線皆已驗證。
+  已列出 4 個呼叫點、3 種形狀；不能單憑剩餘長度保證所有輸入均能精確識別。`0x5D893D` 的最後兩個 u32 是函式參數，其用途與值**已追蹤呼叫者（§1.3 已驗，2026-12-03）**：`a2/a3`＝`*(dword_92AAEC+888/892)`＝`CFxApp[222/223]`，啟動時一次性寫入 `sub_5CFCB5()` 磁碟雜湊與 `sub_5CFD3A()` `.text` 雜湊（四常數已實算驗證），非常數字面。預設相容模式的初次交接現在**強制** token 驗證：完整格式取每項第二個 u32、短格式取 value 欄，名字解析（nick 優先）出的帳號必須通過 `verifySessionToken`（精確比對、拒 0）且未停權，2P 另要求 UID 互異；結構不符或驗證失敗直接斷線，不查庫、不自動建帳（`autoRegister` 只影響登入 opcode）。token 已改用密碼學隨機數生成非零 32 位值，比對函式拒絕零，相容模式不消耗、不驗期限；兩種模式的初次交接失敗皆受 per-IP 鎖定（60 秒內10 次→鎖60 秒、成功入場清零），但 verify 本身仍不消耗；**登入（opcode2/11/33）失敗同受 per-IP 鎖定**（同規格10 次/60 秒→鎖60 秒、成功清零，常數 `LOGIN_*`，與交接預算分開，鎖定期在 scrypt 之前直接回失敗）且自動建帳**拒絕空密碼**；`opcode4` 註冊已有 login-role 閘＋獨立 per-IP 嘗試預算（同 `LOGIN_*`、每次嘗試計數成功不清零，見第六章 `C->S 4` 條目），opcode3 存在性查詢已由註冊預算把關（A17：count-every-attempt、鎖中先回 generic 不讀庫）、opcode32/47 純輸入回顯無庫讀；仍無速率限制者為其餘未列入口。選頻時不再替換已送出的 key，只在所有記錄屬於該登入連線、或經 `C->S 6` 交接驗證的頻道連線（記錄 `channelSessionId` 標記，記錄重新簽發即失效）時更新目標；其他情況仍回成功但不更新。`C->S 6` 的完整格式另以 nickname、UID 和 key 作**選頻提示**（提示失敗只退回預設頻道，不影響已通過的入場）；頻道連線重入仍只做局部狀態檢查（不重驗 token）。這些路徑的其餘限制與未驗證處詳見 `server/tests/channel-handoff-observations.test.ts`：
+  預設相容模式的初次交接先做結構檢查（每個經 1–2 限制後處理的帳號需非空字串及至少一個 u32；完整格式需恰 9 位 PE 尾；count 必須為 1 或 2），再解析帳號並驗證 session key；任一步失敗直接斷線，不查庫、不自動建帳——舊的「同一交易建帳＋回滾」路徑已不再由 C→S 6 觸發（`resolveChannelHandoffAccounts` 僅存留給資料庫層測試）。同連線重入仍檢查停權與帳號集合／順序，但不重驗 token；其他路徑及已在線連線的停權執行未全面驗證。
+  預設相容模式同連線 C→S 6 重入只在頻道連線選頻階段、無房間且原帳號索引仍指向該連線時處理；必須保留帳號數量與順序，否則忽略。首次交接的驗證已改為上面的 session key 要求；選頻回成功但記錄未更新的問題仍在。可讀取到 PE 欄位時，strict CRC 檢查在入場前執行；短格式缺少 PE 欄位仍可通過結構與 key 檢查，即使啟用 strict，亦不可用作驗證或安全防線。
+  實驗性 `BNB_STRICT_CHANNEL_HANDOFF=true`（預設 `false`）只接受頻道連線初次交接的精確完整格式：逐項比對 nickname、UID、非零 key、未停權帳號，要求所有帳號數量、順序、目標及 S→C 4 核發批次一致，從核發時間起 120 秒內有效。全數通過才整批消耗，失敗不部分消耗、不自動建帳；消耗後即使後續送包失敗也不回復，需重新登入。短格式會被拒絕，同連線重入不支援。實機相容性尚未驗證。此選項只檢查 C→S 6，不處理其他不安全的入口或未加密傳輸；相容與嚴格模式的初次交接皆另有 per-IP 失敗鎖定（60 秒內驗證失敗10 次→鎖60 秒、成功入場清零，verify 仍不消耗），登入 opcode2/11/33 失敗亦同受 per-IP 鎖定（常數 `LOGIN_*`），`opcode4` 註冊已有 login-role 閘＋獨立 per-IP 嘗試預算，opcode3 存在性查詢已由註冊預算把關（A17：count-every-attempt、鎖中先回 generic 不讀庫）；opcode32/47 為純輸入回顯（無庫讀無狀態）——仍無速率限制者為其餘未列入口，不能作為公開部署的安全保證。要求斷線後不再派送同一 TCP 資料區塊中後續已解碼封包；詳見 `server/tests/strict-channel-handoff.test.ts`。
+  `0x00566E08` 把 S→C 4 的第四個 u32 存入 `5D92B6`（位置 95），在後續字串及 u8 後讀取另一個 u32 存入 `5D9300`（位置 97）；`0x005D893D` 分別透過 `5D92A8`、`5D92F2` 取出並寫為 C→S 6 第一／第二 u32。Server 的 S→C 4 分別寫入 UID／session key；預設相容模式完整格式的交接比對 nickname、第一個 u32 UID 和第二個 u32 key 以決定**選頻提示**（兩人時要求相同目標），提示失敗只退回預設頻道；**入場本身**另行要求認證：完整格式第二個 u32 與短格式 key 形 value 通過 `verifySessionToken`，短格式 uid 形 value（offset95 公開 UID）改走同 IP 離場連續性准入（見下），不再以提示結果放行。短格式提示僅在符合已觀察結構、所有帳號對應不同 UID 且目標一致時採用，避免 login ID 與 nickname 碰撞時採用其他帳號的目標；所檢視客戶端短格式的 u32 同樣取自 `5D92A8`（UID 欄）——**第四十五輪定案：短形建構 `sub_5D8A3F`／inline `0x004C55BA` 的 value 即 offset95 公開 UID**（對位：`0x00404689`＝S→C 4 解析器第4 u32→`5D92B6`、全形 `0x005D893D` 兩 u32→我方 [uid,key]）；伺服器已改以**同 IP 離場連續性**准入該 uid 聲明（60 秒寬限、跨 IP 或無離場記錄一律拒、hint 走帳戶記錄），token 路徑與其拒絕面不變——真機短形重入由此相容且無接管向量。短格式與被截斷的完整格式可能無法區分，結構不符一律斷線。這是所檢視路徑的對照，不代表所有客戶端連線皆已驗證。
 
   1. **切換至頻道伺服器附帶 PE 防作弊雜湊 (`0x005D893D`)**：
      `[u8 cnt, cnt × [str nickname, u32 uid, u32 session_key], u8 sub_mode, u32 a2, u32 a3]`
@@ -830,7 +844,7 @@ str user_id                 // 目標玩家名稱
      `[u8 cnt, cnt × [str user_id, u32 session_token]]`
   3. **附帶分流旗標之閘道憑證 (`0x005D8A3F`)**：
      `[u8 cnt, cnt × [str user_id, u32 session_token], u8 redirect_reason]`
-* **`C->S 31` (`0x005D8494`)**：房間/大廳內動態追加 2P 副帳號登入：`[u8 cnt, cnt × [key_str(0x11223344) id, key_str(0x44332211) pw]]`。
+* **`C->S 31` (`0x005D8494`)**：同機多帳號追加 2P 副帳號登入：`[u8 cnt, cnt × [key_str(0x11223344) id, key_str(0x44332211) pw]]`。建包器帶 `facade+20 == -1` login 路由守衛（與 `C->S 2/11` 同），且已審 `CA.exe.c` 全 .text 反編譯（26,982 函式）無任何呼叫點、`&` 引用或第二個建構點——此建置中為死碼；伺服器與 2/11/33 一致只在**登入角色連線**處理，頻道／商城連線忽略。
 * **`C->S 32` (`0x0055FB0B`) & `C->S 33` (`0x00561394`)**：當伺服器下發 `S->C 31 / 32` 要求 PlaySafe 晶片卡 / OTP 動態密碼驗證時，`CEKeyDlg` 彈窗送回之驗證碼封包（若自架伺服器不下發 `S->C 31/32` 而是於認證成功後直接回 `S->C 4`，客戶端不會觸發此兩包）。
 
 #### (2) 聊天與建房/進房系列 (`C->S 21, 75, 76, 79, 81, 99`)
@@ -887,7 +901,8 @@ str user_id                 // 目標玩家名稱
   u16 pixel_x                                        // 觸發瞬間角色像素 X (0..599, 每格 40px)
   u16 pixel_y                                        // 觸發瞬間角色像素 Y (0..519, 每格 40px)
   ```
-  以下是舊版工作推定，尚未完整逐分支驗證，且與伺服器及客戶端接收程式有衝突（例如 `0x5` 和 `0xF`）；不可作為固定 wire 結構。已檢視的分支與來源見 `server/OPCODE_CATALOG.md` 的子 opcode 索引：
+  **位置完整性**：伺服器只用「發送者本人席位」的 `slot_idx` 寫入該玩家座標，並只對本人推進兔子狀態與卡丁車檢查點進度；跨席位 tag（例如 `0x4` 擊殺回報的受害者欄）仍會進入子指令分派、用於轉發他席位的擊殺/救援報告，但絕不移動他人位置。
+  以下是舊版工作推定（第四十六輪註：A6/A7 已將子 opcode 分歧項全數定案或以不可考界定收斂，本表留供歷史對照）；且與伺服器及客戶端接收程式有衝突（例如 `0x5` 和 `0xF`），不可作為固定 wire 結構。已檢視的分支與來源見 `server/OPCODE_CATALOG.md` 的子 opcode 索引：
 
   | `sub_op` (`tag >> 4`) | 發送函式 VA | 後續專屬欄位序列 | 觸發條件與對戰語義（伺服器校驗後以 `S->C 144` 同 `sub_op` 廣播全房） |
   | :---: | :--- | :--- | :--- |
@@ -908,22 +923,24 @@ str user_id                 // 目標玩家名稱
 
 * **`C->S 118` (`0x004EA340`..`0x004EA4E1`) —— `CGameStage` 水球子動作集 (`sub_op = 1..4`)**：
   * `sub_op == 1` (`0x4EA340` 一般放水球)：`[u8 slot_idx, u8(1), u8 row_y, u8 col_x, u8 power, u8 bomb_flags]` -> 伺服器廣播 `S->C 138`。
-  * `sub_op == 2 / 4` (`0x4EA457` / `0x4EA3CD` 水球／地圖事件（分別為 2 / 4；具體語意待核對）)：`[u8 slot_idx, u8(2|4), u8 dst_x, u8 dst_y, u8 bomb_id]` -> 伺服器廣播 `S->C 139 [u8 ((action<<4)|slot_idx), u16 bomb_uid, u8 dst_x, u8 dst_y]` (`0x004EC6AE`)。
+  * `sub_op == 2 / 4` (`0x4EA457` / `0x4EA3CD`) —— **已定案：兩者皆非水球滑行**：2＝NPC／戰鬥腳本地圖事件（唯一建構 `sub_4EA457` `0x004EA457`，呼叫路徑緊鄰 `C->S 117` 腳本包；`[u8 slot_idx, u8(2), u8 type(this+52), u8 row_y, u8 col_x]` → 伺服器登錄 trap 並廣播 `S->C 181 [slot, type, row_y, col_x]`）；4＝`CGOSealBomb` 封印炸彈事件（唯一建構 `sub_4EA3CD` `0x004EA3CD`，呼叫者 `CGOSealBomb::sub_51CD32`；`[u8 slot_idx, u8(4), u8 arg, u8 tile_y, u8 tile_x]` → 伺服器廣播 `S->C 180 [slot, arg, row_y, col_x]`）。水球滑行僅 `C->S 123`／`C->S 108`（→ `S->C 139 [u8 ((action<<4)|slot_idx), u16 bomb_uid, u8 dst_x, u8 dst_y]` `0x004EC6AE`）；全 decomp 恰4個 `C->S 118` 建構（subOp1 `0x004EA34D`／2／3 `0x004EA4E1`／4），無滑行建構。第三位元組＝bombUid 時不得誤判滑行（bombUid 1,2,3… 與 tile 座標撞擊會瞬移水球並誤廣播 `S->C 139`——已修＋回歸測試）。
   * `sub_op == 3` (`0x4EA4E1` 定時/特殊引信水球)：`[u8 slot_idx, u8(3), u8 (power|0x20), u8 ext_a, u8 ext_b, u8 ext_c, u16 fuse_ms, u8 row_y, u8 col_x]` -> 伺服器廣播 `S->C 138`。
 * **`C->S 121` (`0x0044B9A0`) —— 推動可移動方塊 (`BoxGray` 等 `TileInfo` `type==2 && pushFlag!=0`)**：
   `[u8 ((flag ? 0x40 : 0) | (dir & 0x03)), u8 src_row_y, u8 src_col_x]` -> 伺服器驗證目標格為 `0xFFFFFFFF` 空地後更新 `blockGrid`，並廣播 **`S->C 140` (`0x004EC806` -> `sub_4E7716`)：`[u8 slot_idx, u8 src_row_y, u8 src_col_x, u8 dst_row_y, u8 dst_col_x, u8 flag]`**（註：`S->C 140` 專屬於推箱位移，絕非地面道具生成！）。
 * **`C->S 122` (`0x0044E430`) —— 對戰內表情氣泡**：`[u8 slot_idx, str emo_code]` -> 廣播 **`S->C 122` (`0x004BB3AE`)：`[u8 slot_idx, u32 uid, str emo_code]`**（大廳 `C->S 22` 同樣須廣播 `S->C 122`；注意 `S->C 22` `0x004BB98F` 為天梯頻道斷線警告 `"AlertLosingChannelConnection_Ladder"`！）。
 * **`C->S 123` (`0x0044B730`) —— 踢水球滑行**：`[u8 row_y, u8 col_x, u8 ((slot_idx << 4) | (dir & 0x0F))]` -> 伺服器計算直線滑行終點並廣播 `S->C 139`。
-* **`C->S 131` (`0x004F1525` / `0x004F17A1`)**：水柱消除可破壞方塊同步回報：`[u8 count, count × [u8 spawned_item_type, u8 col_x, u8 row_y]]`（客戶端已透過共用 `rngSeed` 本地決定性生成軟磚掉落物，伺服器僅清除 `blockGrid[row_y * width + col_x] = 0xFFFFFFFF` 並登記可拾取道具）。
+* **`C->S 131` (`0x004F1525` / `0x004F17A1`)**：水柱消除可破壞方塊同步回報：`[u8 count, count × [u8 spawned_item_type, u8 col_x, u8 row_y]]`。**伺服器現在純解析**：客戶端已透過共用 `rngSeed` 本地決定性生成軟磚與掉落物，伺服器不再依客戶端回報清除 `blockGrid` 或登記掉落（否則任何玩家可在任意距離清磚、憑空生道具）；方塊狀態由伺服器自己的水柱/引爆路徑維護。
 * **`C->S 132` (`0x004F165D`)**：角色陣亡噴出已拾取道具：`[u8 item_cnt, u16 px, u16 py, u8 dead_slot_idx, u16 seed, item_cnt × [u8 dst_row_y, u8 dst_col_x]]` -> 伺服器針對每顆散落道具廣播 **`S->C 171` (`0x004EC561`)：`[u8 dead_slot_idx, u8 item_type_id, u8 src_row_y, u8 src_col_x, u8 dst_row_y, u8 dst_col_x]`**。
-* **`C->S 141` (`0x00585895`) —— 拾取地面道具**：`[u8 slot_idx, u8 cell_idx(row_y * width + col_x), u8 item_type_id]` -> 伺服器套用角色能力上限（`BomberAttr`）並廣播 **`S->C 141` (`0x004ECAAA`)：`[u8 slot_idx, u8 cell_idx, u8 item_type_id]`**。
-* **`C->S 114` (`0x0050EA21`)**：已檢視闖關元件在 150 分支且地圖物件上下文成立時回報 `[u16, u16, u16 count, count × [u8, u8]]`；欄位業務語意待確認。Server 卻把每筆讀成 `[u32, u32]`，可能忽略資料或將多筆拼成一筆；短於 6 bytes 的負載現在忽略、不再觸發結算；其餘分支的階段、模式、權限及相容性仍待審核。另 C→S 153 現在忽略不足 3 bytes 的負載，但完整負載仍可在未充分驗證權限或對局狀態時觸發結算。
+* **`C->S 141` (`0x00585895`) —— 拾取地面道具**：`[u8 slot_idx, u8 cell_idx(row_y * width + col_x), u8 item_type_id]` -> 伺服器套用角色能力上限（`BomberAttr`）並廣播 **`S->C 141` (`0x004ECAAA`)：`[u8 slot_idx, u8 cell_idx, u8 item_type_id]`**。**完整性閘**：撿取須⑴該 drop 真實存在、⑵發送 session 擁有目標席位、⑶拾取者位於該格鄰格（40px 網格 Chebyshev ≤ 1）；效果以 **drop 記錄的實際型別**為準（封包宣稱型別不可升級拾取）。任一條件不符仍回廣播 wire 封包但不發放、不消耗道具。
+* **`C->S 114` (`0x0050EA21`)**：已檢視闖關元件在 150 分支且地圖物件上下文成立時回報 `[u16 p1, u16 p2, u16 count, count × [u8, u8]]`——**已定案（解析已修正）**：`p1/p2`＝`CStageClearComponent` word186/188（+372/+376）＝**事件目標物件中心像素座標 (x, y)**（`sub_50E3F0` n4==4 事件快取、prop3→`sub_45B3E1`＝(45B215 x, 45B24D y)、÷40 即格；目標類別標記 `v11[1]∈{3,8}` 未識別、prop12 連結非空才寫入，否則 ctor 初值 **(1,1)**）；每筆 `[u8 colX, u8 rowY]`＝通過空格資格測試 `sub_4E10A1`（無阻擋物、無格實體、格容器為空）的**網格座標對**，由 `sub_4E1AE4` 雙層迴圈掃描（步長證據 `15*row+col`（寬15）與 `630*row+42*col`（每格42B）→ 外層＝col、內層＝row）、上限195＝13×15 全格數、先排序後 `sub_4E13BB` 隨機洗牌。Server 曾把每筆讀成 `[u32, u32]`（永遠讀不到真實2 bytes 對、或把四對黏成一個假物件）——已改為逐對 `[u8 colX, u8 rowY]` 解析（快照僅觀測用、無結算路徑讀取）；短於 6 bytes 的負載現在忽略、不再觸發結算；其餘分支審核完成（第三十四輪）：全 decomp C→S114 唯一建構＝0x0050EA21（本清單路徑）、無其餘發送分支。另 C→S 153 忽略不足 3 bytes 的負載，完整負載也只解析、不再觸發結算——結算全由伺服器權威路徑負責（闖關全滅、淘汰、卡丁車完賽、超時、全滅等）。
+* **`C->S 120` (`0x004E8CCC`)**：`0..1` byte 平手同步僅在伺服器自身時鐘已到期時才結算（與 20Hz 逾時共用 `settleMatchOnTimeout`，生存模式取最高擊殺隊、否則平手），提前請求只解析、不再能強制結束進行中的對局；`8`-byte 飛鏢分支不受影響。
+* **`C->S 138/139` (`CBulaComponent` 塗地/圈地)**：slot 欄位僅接受發送者本人席位，他人席位整包拒收；`C->S 140` 依伺服器 tally 結算、維持該模式的 client-paced 語意（20Hz 逾時為後盾）。
 * **`C->S 146` (`CTimebombComponent` 定時炸彈模式 6 種 `sub_op`)**：
   * `sub_op == 1` (`0x50BBF1`)：`[u8(1)]`（剩餘 > 20 秒同步提示）
   * `sub_op == 2` (`0x50BA30`)：`[u8(2)]`（剩餘 > 3 秒急促倒數提示）
   * `sub_op == 3` (`0x50977F`)：`[u8(3), u8 target_slot]`（碰撞傳遞定時炸彈予其他玩家）
   * `sub_op == 4` (`0x50AA67` / `0x50B7D0`)：`[u8(4)]`（定時炸彈持有者引爆結算請求）
-  * `sub_op == 5` (`0x50B6D7`)：`[u8(5), u32 *(this + 5)]`；伺服器視為新持有者席位，舊版規格稱剩餘毫秒，語意仍待確認。
+  * `sub_op == 5` (`0x50B6D7`，`CTimebombDetermined::sub_50B7C3` 鏈)：`[u8(5), u32BE *(this + 5)]`——**已定案：u32＝傳遞目標／新持有者席位（0..7），非剩餘毫秒**（舊版規格讀法錯誤）。證據：① `sub_50B6D7` else 分支以 `n7=0..7` 迴查找表後 `*(this + 5) = n7`；② `sub_5099A2` 要求 `n7 <= 7` 才按席位查玩家實體——與 `*(this + 4)`（持有者）同一查表、`sub_5097CD` 同一有效性閘；③ 建包條件＝已選目標（`this+3 != 0`）仍有效但不再滿足 `sub_50A46F`（持有者狀態 ∈ {2,3} ＋ 目標落入持有者 (x-32,y-14,64,28) 範圍框）→ 送 `[5, 目標席位]`；首次（`this+3 == 0`）靜默選第一個有效且在框席位存入 `this+5`、不發包。wire u32＝BE（協定原語 Big-Endian＋scramble）。伺服器 `passTimebomb` 按席位生效（`players.get` 查表、目標須存活、150ms 防彈跳）→ 廣播 `S->C 183 [u32LE(3), u32LE(席位)]`；既有 e2e Step C 覆蓋。
   * `sub_op == 6` (`0x509822`)：`[u8(6), str event_tag]`（定時炸彈特效事件字串）
 
 #### (5) 商城隧道、公會批次編輯與自由市場拍賣系列 (`C->S 38, 275, 288, 316..338`)
@@ -1042,7 +1059,7 @@ str user_id                 // 目標玩家名稱
 | `104` (`0x0068`) | `CChattingStage:VSLOT+352(0x4B45B9) ; CPrepareStagePractice:VSLOT+352(0x4D0980) ; CPrepareStage:VSLOT+352(0x4D9D08) ; CGameStage:0x4EAA5E ; CExchangeStage:VSLOT+352(0x5587CA)` | `0x4B45B9:[u8 raw(3u)] \| 0x4D0980:[u8 raw(3u) u8 u16] \| 0x4D9D08:[u8 raw(3u) u8] \| 0x4EAA5E:[u8 raw(3u)] \| 0x5587CA:[u8 raw(3u)]` |
 | `105` (`0x0069`) | `CChattingStage:0x4B2138 ; CPrepareStage:0x4D4434 ; CExchangeStage:0x4B858E` | `0x4B2138:[u8] \| 0x4D4434:[u8 u8 u8] \| 0x4B858E:[u8]` |
 | `106` (`0x006A`) | `CChattingStage:VSLOT+340(0x4B21E6) ; CPrepareStagePractice:VSLOT+340(0x4D089D) ; CPrepareStage:VSLOT+340(0x4D35DA) ; CExchangeStage:VSLOT+340(0x557D5E)` | `0x4B21E6:[u8 u8] \| 0x4D089D:[u8 u8 u8 LOOP{] \| 0x4D35DA:[u8 u8 u8 LOOP{] \| 0x557D5E:[u8 u8 LOOP{]` |
-| `107` (`0x006B`) | `CChattingStage:0x4B22AE ; CPrepareStagePractice:VSLOT+356(0x4D0B76) ; CPrepareStage:VSLOT+356(0x4D2888)` | 聊天／一般準備讀 `u8`；練習準備讀 `u8`，低半位等於 0 時再讀 `u16`。Server 的 C→S 90 單 byte 輸出若到練習接收路徑可能不足，待驗證可達性。 |
+| `107` (`0x006B`) | `CChattingStage:0x4B22AE ; CPrepareStagePractice:VSLOT+356(0x4D0B76) ; CPrepareStage:VSLOT+356(0x4D2888)` | 聊天／一般準備讀 `u8`；練習準備讀 `u8`，低半位等於 0 時再讀 `u16`。Server 的 C→S 90 單 byte 輸出——第二十八輪已實證可達（case90 無 gameMode 閘＋越界安全回退、值域{0,1} bits1-3 恆0、練習房 ready→0 實存可達），應答值真客戶端行為＝A14。 |
 | `108` (`0x006C`) | `CPrepareStagePractice:0x4D05C1` | `0x4D05C1:[u8 u16]` |
 | `109` (`0x006D`) | `CChattingStage:0x4B20F6 ; CPrepareStage:0x4D27E4` | `0x4B20F6:[u16] \| 0x4D27E4:[u16 u32]` |
 | `110` (`0x006E`) | `CChattingStage:0x4B3310 ; CPrepareStage:0x4D54B1` | `0x4B3310:[u32 str] \| 0x4D54B1:[u32 str]` |
@@ -1061,7 +1078,7 @@ str user_id                 // 目標玩家名稱
 | `123` (`0x007B`) | `CStage:0x4B956B` | `0x4B956B:[u8 u8 u8 LOOP{]` |
 | `124` (`0x007C`) | `CPrepareStage:0x4D645F` | `0x4D645F:[u8]` |
 | `125` (`0x007D`) | `CGameStage:INLINE@0x4F672F` | `` |
-| `126` (`0x007E`) | `CExchangeStage:0x55C14B` | `0x55C14B:[u8 sub_559DCC[u8 SWITCH{ str str str str str sub_55D805[u32 u8 LOOP{] LOOP{ str u32 u32]]` |
+| `126` (`0x007E`) | `CExchangeStage:0x55C14B` | `0x55C14B:[u8 state(sub_558918: 2=編輯/3=單報價/4=雙報價), sub_559DCC[u8 SWITCH{ str str str str str sub_55D805[u32 u8 LOOP{] LOOP{ str u32 u32]]` |
 | `127` (`0x007F`) | `CExchangeStage:0x559DCC` | `0x559DCC:[u8 SWITCH{ str str str str str sub_55D805[u32 u8 LOOP{] LOOP{ str u32 u32]` |
 | `128` (`0x0080`) | `CExchangeStage:0x5578FF` | `0x5578FF:[u8 sub_55D805[u32 u8 LOOP{]]` |
 | `129` (`0x0081`) | `CExchangeStage:0x55AA90` | `0x55AA90:[LOOP{]` |
@@ -1327,7 +1344,7 @@ str user_id                 // 目標玩家名稱
 #### (4) 對戰舞台 (`CGameStage`) 同步、掉落物與過關結算系列 (`S->C 113, 135, 138, 140, 141, 144, 148, 150, 160, 161, 266`)
 
 * **`S->C 113` (`0x004D9F8A`)**：房主發送 `C->S 86` 開戰後，伺服器廣播完整 8 席對戰快照 + `CSlotAccessoryPacket` + 地圖與亂數種子並切換至 `Stage 13: CGameStage`。
-* **`S->C 135` (`0x004F2065`)**：目前伺服器收到短於 9 bytes 的 `C->S 108` 時發給該 session，並未於此路徑等待全員；原客戶端發送條件待核對。現有 builder 欄位：
+* **`S->C 135` (`0x004F2065`)**：**第四十五輪改定：發送觸發＝每 session 首個 `C->S 111` 空形（<3B、真機載入握手 0x004EBAA0）——一次性（initSentSessions）、同發 `S->C 136`、心跳維持 `S->C 125`**；短於 9 bytes 的 `C->S 108` 路徑保留為防禦（全 decomp 無此發送者，見 A13）；原服全員 barrier 不可考（遊戲服二進位不在工作區）。現有 builder 欄位：
   `[u32 seed, u32 match_id, u32 dur_sec, u32 sudden_death_sec, u32(0), u8(0), u32 relay_ip_be, u16 relay_udp_port, u8(0), 10×u8(0)]`。
 * **`S->C 138` (`0x004EC331`)**：放置水球廣播（回應 `C->S 107`）：
   `[u8 slot_idx, u32 bomb_uid, u32 owner_uid, u32 tick_ms, u8 tile_x, u8 tile_y, u8 power, u8 flags, (flags & 0x20 ? [u8, u8, u8] : 無), u16 fuse_ms, u16 sub_type, u8 mode_ext(0)]`。
@@ -1349,7 +1366,7 @@ str user_id                 // 目標玩家名稱
   ]
   ```
 * **`CStageClearComponent` 合作/怪物模式過關附加封包 (`0x0050EFA6` / `0x0050EDF7` / `0x0050E705`)**：
-  * `S->C 150`：伺服器送空負載；已檢視闖關元件收到後條件性發送 `C->S 114` 物件清單，欄位業務語意未完全確認。
+  * `S->C 150`：伺服器送空負載；已檢視闖關元件收到後條件性發送 `C->S 114` 清單——已定案為空格座標對 `[u8 colX, u8 rowY]`（上限195、亂序）；`p1/p2` 欄位業務語意仍未確認。
   * `S->C 160`：`[u8 stage_no, u8 clear_rank, u32 bonus_score]`（單小關過關橫幅）
   * `S->C 161`：`[u8 slot_idx, u8 reward_type, u16 item_a, u16 item_b, u32 exp_or_lucci]`（過關翻牌/寶箱獎勵）
   * `S->C 266`：`[u8(0)]`（過關狀態確認）
@@ -1376,7 +1393,7 @@ str user_id                 // 目標玩家名稱
 #### (6) 情侶、公會、排行榜、自由市場與動態防作弊 (`S->C 240, 243, 248, 272..284`)
 
 * **`S->C 240` (`0x004A522B`)**：已檢視路徑讀取 `u8 count`，每項由 `sub_4A4FBD` 解析名片；伺服器按好友名片產生。不可依舊版文字假設情侶封包。
-* **`S->C 243` (`0x00484668 -> 0x00484465`)**：已檢視訊息對話框子碼 15 讀 `u8 count` 與訊息清單（見 5.3 節結構 #14）。伺服器也以相同子碼產生公會名冊，是否有其他客戶端分派路徑尚未確認。
+* **`S->C 243` (`0x00484668 -> 0x00484465`)**：已檢視訊息對話框子碼 15 讀 `u8 count` 與訊息清單（見 5.3 節結構 #14）。伺服器也以相同子碼產生公會名冊；第四十六輪呼叫鏈實核＝`sub_5E3AC9`（u16≠246 通用訊息分支）→ `sub_484668` → `sub_484465` 單鏈唯一（各僅一呼叫點）——已檢視面無第二分派路徑，殘餘＝實機路由。
 * **`S->C 248` (`0x005C649C`)**：排行榜查詢回應 `<RankRecord>`（`[u32 cnt, raw(28)[cnt]]`）。
 * **`S->C 272..282`（`CUserMarketStage` 自由市場拍賣回應系列）**：
   * `S->C 272 / 277`：市場拍賣品分頁清單 `[u16 total_pages, u16 cur_page, u16 cnt, cnt × [u32 listing_uid, str item_code, str seller_id, u32 price, u16 qty, u32 remain_sec]]`
@@ -1576,7 +1593,7 @@ d[0] = (mask_id ^ s[0] ^ 0x9C6C95CE) >>> 0
 
 ## 第九章：TypeScript 7.1 + Bun 1.4.5 + SQLite 伺服器架構設計與核心參考實作
 
-### 9.1 推薦專案目錄架構
+### 9.1 實際專案目錄架構（與實作同步）
 
 利用 **Bun 1.4.5** 原生高效能 `Bun.listen`（零拷貝 TCP Socket）、`Bun.udpSocket`（單執行緒百萬級 PPS UDP 收發）、內建 `bun:sqlite`（同步零延遲預編譯查詢）與 TypeScript `7.1` 嚴格型別系統，單一處理序即可同時承載 Login、Channel、GameRoom、Shop Tunnel、Guild 與 UDP Relay：
 
@@ -1584,37 +1601,50 @@ d[0] = (mask_id ^ s[0] ^ 0x9C6C95CE) >>> 0
 bnb-tw22-server/
 ├── package.json
 ├── tsconfig.json
-├── data/
-│   ├── bnb_tw22.sqlite          # SQLite 資料庫檔案 (WAL 模式)
-│   ├── ssd_cache/               # 預載官方 csysstr.ssd, filterstr.ssd, esfn.ssd
-│   └── attrs/                   # 解析後之 BomberAttr, ItemAttr, MapGroup JSON/Binary
 └── src/
-    ├── index.ts                 # 啟動入口：掛載 Main TCP + Guild TCP + UDP Echo/Relay
-    ├── config.ts                # 伺服器 IP、Port、版本 22、PE Hash 常數設定
+    ├── index.ts                 # 啟動入口：建構 BnbTwV22Server 並 start()
+    ├── server.ts                # 資源初始化、TCP/UDP/HTTP 監聽器、生命週期與連線後即時握手幀
+    ├── config.ts                # 伺服器 IP、Port、版本 22、PE Hash 常數與環境變數
+    ├── dashboard-html.ts        # 即時監控面板 HTML（內嵌字串）
     ├── db/
-    │   ├── schema.sql           # SQLite 完整資料表 DDL
-    │   └── database.ts          # bun:sqlite 連線池與 Prepared Statements
+    │   └── database.ts          # bun:sqlite（WAL）連線與 Prepared Statements（schema 內建於此）
     ├── crypto/
     │   ├── crc.ts               # CCRC32 (0x04C11DB7) 與 CCRC8 (0x07) 查表實作
     │   ├── cipher.ts            # StreamEncrypt / StreamDecrypt (0x695B00 / 0x695BA0)
-    │   ├── packet-io.ts         # PacketReader / PacketWriter (Degree 0..3, CP950, key_str)
-    │   └── smart-stream.ts      # CISmartStream / COSmartStream (0x18 + CCRC32 + node:zlib)
+    │   ├── cp950.ts             # CP950 碼表轉換
+    │   ├── packet-io.ts         # PacketReader / PacketWriter、握手幀 buildConnectHandshakeFrame 與 encodePacketFrame
+    │   ├── smart-stream.ts      # CISmartStream / COSmartStream (0x18 + CCRC32 + node:zlib)
+    │   └── multisvr-builder.ts  # S->C 1 multisvr 條件串流建構（buildDefaultMultisvrSsdBytes）
     ├── net/
-    │   ├── tcp-session.ts       # CPacketSocket 狀態機 (首包 0x69 + Degree 2/3 + seq += 3)
-    │   ├── shop-tunnel.ts       # 商城隧道 (C->S 316..318 <-> S->C 0 / S->C 263) 虛擬會話
+    │   ├── tcp-framing.ts       # ServerPacketCodec：CPacketSocket 狀態機（首包 0x69 + Degree 2/3 + seq 40 起、步長 3）
+    │   ├── frame-constants.ts   # 初始序號、步長與加密度常數
     │   ├── udp-framing.ts       # MTUDP 單一 frame 與舊格式分流
-    │   └── udp-server.ts        # 探測回顯、endpoint 與實驗性 relay
-    ├── game/
-    │   ├── world-manager.ts     # 世界/頻道狀態與 S->C 1 (multisvr) / S->C 10 (channel2)
-    │   ├── lobby.ts             # CLobbyStage 大廳廣播、密語、房間列表分頁
-    │   ├── room.ts              # CPrepareStageNew 8 席位狀態機與開局同步
-    │   └── match-instance.ts    # CGameStage 對戰計時器、水球十字判定、掉落物與結算
-    └── handlers/
-        ├── init-sync.ts         # C->S 0, 6, 14, 333 處理器
-        ├── auth.ts              # C->S 33 (帳密登入) & C->S 9 (Web Token 登入)
-        ├── lobby-room.ts        # C->S 66..104 處理器
-        ├── battle.ts            # C->S 107..153 處理器
-        └── shop-market.ts       # C->S 269..315 (Shop) & C->S 321..330 (UserMarket)
+    │   ├── udp-server.ts        # 探測回顯、endpoint claim 與實驗性 relay
+    │   └── client-simulator.ts  # 模擬客戶端（測試輔助）
+    ├── models/
+    │   ├── types.ts             # 共用型別
+    │   └── world-state.ts       # 世界/頻道/房間狀態、session 綁定、UDP claim 政策
+    ├── protocol/
+    │   ├── opcodes.ts           # opcode 常數
+    │   ├── opcode-catalog.json  # 機器可讀目錄（tools/generate-opcode-catalog.py 產物）
+    │   ├── catalog.ts           # 目錄查詢介面（getCatalogOpcode 等）
+    │   ├── channel-handoff.ts   # C->S 6 交接帳號解析與 session key 核發/驗證
+    │   └── strict-channel-handoff.ts  # 嚴格模式（BNB_STRICT_CHANNEL_HANDOFF）交接
+    ├── handlers/
+    │   ├── packet-router.ts     # 依角色 stage 依序分派 C->S 封包
+    │   ├── auth-handler.ts      # auth 家族（2/11/31/33、交接 6）與初始同步 case 0（S->C 189/2/1/53）
+    │   ├── lobby-handler.ts     # 大廳聊天、個人檔案等
+    │   ├── room-handler.ts      # 房間與準備室狀態機（含 C->S 104）
+    │   ├── game-handler.ts      # 對戰 C->S 107..153 與 20Hz 權威結算
+    │   └── shop-social-handler.ts  # 商城 C->S 269..330、自由市場與社交
+    ├── assets/
+    │   ├── asset-manager.ts     # 地圖/角色/坐騎/場上道具屬性載入
+    │   └── pack-loader.ts       # Pack ver 1.5（Fx.idx/.idd）多項式解密載入器
+    └── admin/
+        ├── admin-handler.ts     # HTTP 管理入口（BNB_ADMIN_PORT 啟用、無認證）
+        ├── protocol-routes.ts   # /api/protocol 目錄與 lookup 查詢
+        ├── room-control.ts      # 全域/房間操作（型別在 room-control-types.ts）
+        └── global-control.ts    # 全域狀態與 context.ts 依賴注入
 ```
 
 ---
@@ -1630,7 +1660,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS accounts (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     username        TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash   TEXT NOT NULL,               -- Argon2id (Bun.password.hash)
+    password_hash   TEXT NOT NULL,               -- scrypt (node:crypto scryptSync, 逐帳號隨機 salt, N=8192/r=8/p=1); 舊固定 salt SHA-256 於成功登入時透明升級; Bun.password 為 async Promise 與同步 handler 架構不相容
     second_pin_hash TEXT,                        -- 二級安全鎖 (C->S 320 / S->C 265)
     web_token       TEXT UNIQUE,                 -- Beanfun / Web 啟動器一次性 Token
     cash_balance    INTEGER NOT NULL DEFAULT 0,  -- 樂豆點數 (Shop Cash)
@@ -2079,9 +2109,11 @@ export class PacketWriter {
 
 #### (4) `src/net/udp-server.ts` —— UDP 伺服器
 
-請以實際原始碼和測試為準：單一 frame 支援上述兩種 CRC、探測原樣回顯，並保留舊 relay／raw fallback。自報 UID、位址加 slot 推測與單播目的地均未充分認證或驗證房間歸屬；切勿對不可信網路開放。索引清理不構成安全修復。
+請以實際原始碼和測試為準：單一 frame 支援上述兩種 CRC、探測原樣回顯，並保留舊 relay／raw fallback。自報 UID 與位址加 slot 推測現受 claim 政策把關（與即時 TCP session 同位址、fail-closed、偽來源整包丟棄），但推測本身仍非驗證、單播目的地仍未驗證房間歸屬；切勿對不可信網路開放。索引清理不構成安全修復。
 
-#### (5) `src/net/tcp-session.ts` & `init-sync.ts` —— 完整 `CPacketSocket` 雙向封裝與握手實作
+#### (5) `src/net/tcp-framing.ts`、`src/crypto/packet-io.ts` 與 `src/handlers/auth-handler.ts` —— `CPacketSocket` 雙向封裝、握手與初始同步（等價參考實作）
+
+> **與實際原始檔對照**：握手幀 `buildConnectHandshakeFrame` / `buildShopConnectHandshakeFrame` 與 `encodePacketFrame` 位於 `src/crypto/packet-io.ts`；`ServerPacketCodec`（`s2cSeq`/`c2sSeq`＝40 起、步長 3、`feedData` 解碼迴圈）位於 `src/net/tcp-framing.ts`；連線後即時送握手幀位於 `src/server.ts`；初始同步（`case 0` → S->C 189/2/1/53）位於 `src/handlers/auth-handler.ts`。下列程式碼為等價參考實作（類別名與檔名為示意），不是原始檔逐字複製。
 
 ```typescript
 import { ccrc8 } from "../crypto/crc";
@@ -2389,17 +2421,17 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
    * **大廳交易邀請與進入 `CExchangeStage` (`C->S 70` `0x004ABBDE` ⇄ `S->C 73` `0x004AF840`)**：
      - 發起邀請 `C->S 70 [u8(0), str targetNick]`：目標不在線回 `S->C 73 [u8(5), str targetNick]` (`"AskExNoUser"`)、忙碌中回 `[u8(8), str]` (`"AskExBusy"`)、雙人分割畫面回 `[u8(9), str]` (`"AskEx2PUser"`)；目標可用則向目標送出 **`S->C 73 [u8(0), str requesterNick, u8(0)]` (`"AskExYesOrNo"`)**。
      - 拒絕邀請 `C->S 70 [u8(2), str requesterNick]`：向發起者回傳 `S->C 73 [u8(2), str responderNick]` (`"AskExAnswerNo"`)。
-     - 同意邀請 `C->S 70 [u8(1), str requesterNick]`：向發起者回 `[u8(1), str]` (`"AskExAnswerYes"`)，建立專屬雙人交換室（不廣播大廳 `S->C 82` 對戰房卡），並向雙方送出 **`S->C 73 [u8(3), u16 roomNo, u32 roomUid]`**（驅動客戶端切換至 `CExchangeStage`）、雙槽位 `S->C 102` 與 `S->C 127 [u8(12)]` (`"ExJoined"`)。
+     - 同意邀請 `C->S 70 [u8(1), str requesterNick]`：向發起者回 `[u8(1), str]` (`"AskExAnswerYes"`)，建立專屬雙人交換室（不廣播大廳 `S->C 82` 對戰房卡），並向雙方送出 **`S->C 73 [u8(3), u16 roomNo, u32 roomUid]`**（驅動客戶端切換至 `CExchangeStage`）、雙槽位 `S->C 102` 與 `S->C 126 [u8(2), u8(12)]`（狀態2＋`"ExJoined"`，第四十六輪：狀態字節隨進房下發）。
    * **`CExchangeStage` 密碼解鎖、上架報價與原子交換 (`C->S 101 / 100 / 106` ⇄ `S->C 130 / 128 / 126 / 127`)**：
      - 交易密碼解鎖 `C->S 101 [str pw]` -> 回傳 **`S->C 130 [u8(1)]` (`0x0055B611`)** 並廣播 `S->C 127 [u8(1), str nick]` (`"ExUnlocked"`)。
-     - 擺放報價 `C->S 100 [u8(3), u32 lucci, u8 cnt(<=6), cnt × CStockInfo(20B)]` (`0x0055CF70`)：檢核餘額（超額回 `S->C 127 [u8(17)]` `"ExIllegalLucci"`）與道具所有權後，廣播 **`S->C 128 [u8 slotIdx, u32 lucci, u8 cnt, cnt × [u32 id, raw(16) sysTime]]` (`0x005578FF` + `0x0055D805`)** 與 **`S->C 126 [u8 slotIdx, u8(4), str nick]` (`"ExConfirm"`)**。
-     - 伺服器將 `C->S 100 [u8(2)]` 作為交易確認（客戶端交易對話框亦可發送子碼 5，伺服器未專門處理）：首方按下回 `S->C 127 [u8(9)]` (`"ExWaitExchange"`) 並通知對方 `[u8(8), str nick]` (`"ExExchangePressed"`)；雙方皆確認後以 **SQLite Transaction** 原子轉移 `user_items.owner_uid`（同步卸除裝備槽 `equipped_slot = 0`）、扣除 **5% Lucci 交易稅** 並寫入 `trade_logs`，向雙方回傳 **`S->C 127 [u8(14), str partnerNick, u32 netLucci, u32 taxLucci]` (`0x00559DCC` `"ExLucciTax"`)**；客戶端會以第一金額減第二金額作顯示，而伺服器第一金額已扣稅，顯示可能重複扣稅 與最新 `S->C 16` + `S->C 197`；離開交換室 `C->S 106 / 83` 通知對向 `[u8(11)]` (`"ExLeaved"`) 並送 `S->C 99 [u16(11)]` 返回大廳。
+     - 擺放報價 `C->S 100 [u8(3), u32 lucci, u8 cnt(<=6), cnt × CStockInfo(20B)]` (`0x0055CF70`)：檢核餘額（超額回 `S->C 127 [u8(17)]` `"ExIllegalLucci"`）與道具所有權後，廣播 **`S->C 128 [u8 slotIdx, u32 lucci, u8 cnt, cnt × [u32 id, raw(16) sysTime]]` (`0x005578FF` + `0x0055D805`)** 與 **`S->C 126 [u8 state(3或4), u8(4), str nick]` (`"ExConfirm"`，state＝已提交報價位計數：1→3、2→4)**。
+     - 第四十六輪定案：`C->S 100 [u8(5)]`＝最終確認（Exchange 鈕3553→CExchangeDlg 回3送5）、`[u8(2)]`＝取消（Confirm 鈕3554 狀態3/4 換 Ex_BtCancel 膚、對話框退離/60s 逾時皆送2——回 `S->C 127 [u8(6)]` `"ExCanceled"`＋狀態回推，絕不觸發成交）：首方按下回 `S->C 127 [u8(9)]` (`"ExWaitExchange"`) 並通知對方 `[u8(8), str nick]` (`"ExExchangePressed"`)；雙方皆確認後以 **SQLite Transaction** 原子轉移 `user_items.owner_uid`（同步卸除裝備槽 `equipped_slot = 0`）、扣除 **5% Lucci 交易稅** 並寫入 `trade_logs`，向雙方先回 **`S->C 127 [u8(10), slot0報價[u32 lucci,u8 cnt,cnt×[u32 id,raw16]], slot1報價[…]]`（成功對話框＋狀態回2，CA case10 內建）** 再回 **`S->C 127 [u8(14), str partnerNick, u32 netLucci, u32 taxLucci]` (`0x00559DCC` `"ExLucciTax"`)**；客戶端會以第一金額減第二金額作顯示，而伺服器第一金額已扣稅，顯示可能重複扣稅 與最新 `S->C 16` + `S->C 197`；離開交換室 `C->S 106 / 83` 通知對向 `[u8(11)]` (`"ExLeaved"`) 並送 `S->C 99 [u16(11)]` 返回大廳。
    * **`CGameStage` (`0x004F672F`) 對戰內進階機制對齊**：
      - **對戰表情氣泡 (`C->S 122 -> S->C 122`)**：對戰中按表情鍵送出 `C->S 122 [u8 slotIdx, str emoCode]`，廣播 `S->C 122 [u8 slotIdx, u32 uid, str emoCode]` (`0x004BB3AE`)。
      - **飛鏢遠程刺破水球 (`CGODart` `C->S 124 / 113[5] -> S->C 145`)**：廣播 **`S->C 145 [u8(0), u16 px, u16 py, u8 dir(0..3), u16 slotIdx]` (`0x004EA9CC`)** 並沿 `dir` 射線偵測首顆水球立即觸發權威十字連鎖引爆。
      - **坐騎拾取與替身擋水泡 (`S->C 142` `0x004EB01C`)**：拾取貓頭鷹/烏龜/飛碟 (`itemTypeId = 6..8`) 或 `C->S 128` 同步騎乘狀態並廣播 `S->C 142 [u8 slotIdx, u8 colX, u8 rowY]`；騎乘狀態遭水柱命中時優先犧牲坐騎（發送 `S->C 142` 解除坐騎且玩家免於受困水泡）。
-     - **復活戰 (`gameMode = 1`) 與驟死落磚 (`S->C 154`)**：復活戰陣亡排程自動重生或由 `C->S 125 [u8 colX, u8 rowY, u8 spawnIdx, u8 slotIdx]` 觸發廣播 **`S->C 156` (`0x004ECDDB`) + `S->C 157 [u8 slotIdx]` (`0x004ECEF0`)**；進入 `suddenDeathSec` 後沿外圍螺旋落磚並廣播 **`S->C 154 [u8 colX, u8 rowY, u8(0x11)]` (`0x004ECD11`)**。
-     - **Server PvE 傷害解讀與 `CNetSyncMan` 22B `C->S 136` 防誤判**：`C->S 115`／`116` 的已檢視呼叫點分別寫 `[u16,u16]`／`[u8,u16]`，業務語意待確認。`117` 的已檢視對戰腳本路徑以第二個 u16 表示事件，Server 在 Game 階段暫不處理，避免錯誤扣血；真正腳本事件功能尚未實作。而長度 22 bytes 之 `C->S 136 [u16, raw(20)]` (`0x00578D66`) 為網路同步遙測封包，必須過濾以免誤扣怪物血量。
+     - **復活戰 (`gameMode = 1`) 與驟死落磚 (`S->C 154`)**：復活戰陣亡排程自動重生或由 `C->S 125 [u8 colX, u8 rowY, u8 spawnIdx, u8 slotIdx]` 觸發廣播 **`S->C 156` (`0x004ECDDB`) + `S->C 157 [u8 slotIdx]` (`0x004ECEF0`)**（`C->S 125` 與 `C->S 126` 復活重生同為**僅限本人席位**——他人席位整包拒收、不重生不廣播）；進入 `suddenDeathSec` 後沿外圍螺旋落磚並廣播 **`S->C 154 [u8 colX, u8 rowY, u8(0x11)]` (`0x004ECD11`)**。
+     - **Server PvE 傷害解讀與 `CNetSyncMan` 22B `C->S 136` 防誤判**：`C->S 115`／`116` 的已檢視呼叫點分別寫 `[u16 uid, u16 參數]`／`[u8 uid, u16 參數]`——已定案：第一欄＝物件 uid（`vtable+160`）、第二欄＝NPC 攻擊事件參數（script event9 鏈）；第二欄＝腳本事件9參數直傳（CA 面零本地消費、席位無客戶端側證據可產——我方席位＋鄰格閘保守 fail-closed 簡化維持）。`117` 的已檢視對戰腳本路徑以第二個 u16 表示事件，Server 在 Game 階段暫不處理，避免錯誤扣血；真正腳本事件功能維持不實作（第三十七輪架構界定＝非缺口：發送面 fire-and-forget、接收面雙通道零處理、四同步道覆蓋）。而長度 22 bytes 之 `C->S 136 [u16, raw(20)]` (`0x00578D66`) 為網路同步遙測封包，必須過濾以免誤扣怪物血量。
 10. **自由市場 `CUserMarketStage` (`0x00574380`)、個人資訊 `CUserInfoDlg` (`0x0053DEEA`)、任務日誌 `S->C 248` (`0x00551D3C`)、樂爆轉蛋機 `CGachaponDlg` (`0x005C279C`)、民主投票踢人 (`0x004DCA51`) 與全服大聲公 (`S->C 77`) 二進位完全對齊 (`Wave 6 CA.exe.c Audit`)**：
    * **自由市場 `CUserMarketStage` 完整生命週期 (`C->S 320..330, 82` ⇄ `S->C 270..282`)**：
      - **進入市場 (`C->S 321`)**：依序回傳 **`S->C 270 [u32 availSlots]`** (`0x0056FA9A` 剩餘可上架格數，預設上限 10 格)、**`S->C 271 [u32 unsettledLucci]`** (`0x00573FF8` 待領取售出收益) 與 **`S->C 272`** 首頁商品列。
@@ -2437,8 +2469,8 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
      - 幸運抽獎卡翻牌 `C->S 307 [u32 ticketUid]` (`0x005C3330` `"RollingGachaponCard%d"`) 回傳 **`S->C 255 [u8(1), u32 ticketUid, str msg, SmartStream(單筆 ShopItem), 4 × [u32 shopItemId, u32 qty]]` (`0x0053BBD8`)**；點擊大廳 `BtUserMarket` (`ID=30`) 送出 `C->S 319` 回傳 **`S->C 269 [u8(1)]` (`0x004BC642`)** 觸發 `sub_5AAA5C(..., 20)` 進入自由市場 Stage。
    * **個人小屋 `CMyPageDialog` (`0x00549E03`) 與對戰模式專屬組件 (`CSurvivalComponent` `0x00507451`、`CRabbitCatchComponent` `0x00523C6A`、`CGOTileStaticLucci` `0x0050CC40`)**：
      - 開啟個人小屋 `C->S 289 [str targetNick]` (`0x00549904`) 推播 `S->C 224` + `S->C 248`；修改自介 `C->S 65 [str bio]` / `C->S 292 [u8 lp, str bio]` (`0x005495CD`) 寫入 `accounts.bio_text` 並於 `C->S 293 -> S->C 222` 呈現。
-     - 生存復活戰 (`gameMode = 1`, `CSurvivalComponent`)：擊殺時廣播 **`S->C 152 [u8 victimSlot, u8 killerSlot, u8 victimDeaths, u8 killerKills, u8 killerStreak]` (`0x00507072`，驅動頭頂擊殺數字特效)** 與 **`S->C 159 [u8 victimSlot, u8 remainLives, u32 respawnDelayMs]` (`0x0050676D`)**，並支援 `C->S 144 [u8 slotIdx]` (`0x00506A9B`) 立即復活。
-     - 抓兔/皇冠爭奪戰 (`gameMode = 2`, `CRabbitCatchComponent`)：開局於地圖中央生成皇冠、拾取/受困搶奪與每秒計分皆廣播 **`S->C 155 [u16 carrierSlot(0..7|0xFFFF), u16 dropPxY, u16 dropPxX, u16 scoreTeamIdx, u16 teamScore]` (`0x00523C6A` `"Mp3/Rabbit_HurryUp"`)**，累積滿 100 分權威結算 `S->C 148`；拾取地圖金幣 `C->S 133` 同步推播 `S->C 165` 與問號金幣通知 **`S->C 214 [u32(2), u32 gainedLucci, u32(0)]` (`0x005396F0`)**。
+     - 生存復活戰 (`gameMode = 1`, `CSurvivalComponent`)：擊殺時廣播 **`S->C 152 [u8 victimSlot, u8 killerSlot, u8 victimDeaths, u8 killerKills, u8 killerStreak]` (`0x00507072`，驅動頭頂擊殺數字特效)** 與 **`S->C 159 [u8 victimSlot, u8 remainLives, u32 respawnDelayMs]` (`0x0050676D`)**，並支援 `C->S 144 [u8 slotIdx]` (`0x00506A9B`) 立即復活（**僅限本人席位**：他人席位整包拒收，不重生不廣播）。
+     - 抓兔/皇冠爭奪戰 (`gameMode = 2`, `CRabbitCatchComponent`)：開局於地圖中央生成皇冠、拾取/受困搶奪與每秒計分皆廣播 **`S->C 155 [u16 carrierSlot(0..7|0xFFFF), u16 dropPxY, u16 dropPxX, u16 scoreTeamIdx, u16 teamScore]` (`0x00523C6A` `"Mp3/Rabbit_HurryUp"`)**，累積滿 100 分權威結算 `S->C 148`；拾取地圖金幣 `C->S 133` 同步推播 `S->C 165` 與問號金幣通知 **`S->C 214 [u32(2), u32 gainedLucci, u32(0)]` (`0x005396F0`)**（**完整性閘**：僅限本人席位，且拾取者須位於封包宣稱金幣像素位置的鄰格 40px 範圍內，否則整包拒收不發放）。
 12. **隊長擒王 `CCaptainComponent` (`0x004FDCF0` + `S->C 148` `0x004FE874`)、定時炸彈輪盤 `CTimebombComponent` (`0x00509CA8` + LE `S->C 183` `0x004379BA`)、領地佔領 `CBulaComponent` (`0x004F9765` `S->C 178/179`)、12人聊天咖啡廳 `CChattingStage` (`Stage 17` `0x004B6418`)、房間詳情彈窗 `CRoomDetailInfoDialog` (`S->C 83` `0x004C3DEB`)、公會備戰徽章 `CPrepareStageGuild` (`S->C 87` `0x004CF9D8`) 與商城/防外掛安全閘門 (`261/301, 281->332, 284->333, 182->145, 184`) 二進位完全對齊 (`Wave 8 CA.exe.c Audit`)**：
    * **`CA.exe` `sub_4F8260` (`0x004F8260`) 正統對戰模式分派表對齊**：
      - 完整相容客戶端正統模式編號與既有測試編號：`0`=一般/團體對戰、`4 / 2`=抓兔皇冠戰 (`CRabbitCatchComponent`)、`2 (subRule=2 | bula*)`=領地佔領戰 (`CBulaComponent`)、`10 / 1`=生存復活戰 (`CSurvivalComponent`)、**`12`=隊長擒王戰 (`CCaptainComponent`)**、**`13`=定時炸彈輪盤傳遞戰 (`CTimebombComponent`)**、`14 / 3`=合作闖關怪物戰 (`CStageClearComponent`)、`15`=單人練習場。
@@ -2452,7 +2484,7 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
        - `subOp == 3` (`CTimebombDetermined::sub_50B8CD` 碰撞傳遞炸彈)：`[u32LE(3), u32LE(newHolderSlot)]`（由客戶端碰撞 `C->S 146 [u8(5), u32BE newHolderSlot]` `0x0050B796` 觸發，含 150ms 防彈跳冷卻）；
        - 引信倒數歸零（20Hz 計時器或 `C->S 146 [u8(4)]`）權威引爆當前持彈者（廣播 `S->C 144` 死亡封包），若場上仍餘 2 隊以上則自動啟動下一輪 `S->C 183 [u32LE(1)]` 輪盤，否則立即結算 `S->C 148`！
    * **領地佔領模式 `CBulaComponent` (`0x004F9765` -> `S->C 178 / 179`)**：
-     - 開局隨 `S->C 113` 推播 **`S->C 178 [u8 cnt, cnt × [u8 colX, u8 rowY, u8 slotIdx]]` (`sub_4F934D`)** 初始化各玩家出生格領地；水球十字水柱引爆或 `C->S 139` 佔領新格時即時廣播 **`S->C 179 [u8 slotIdx, u8 cnt, cnt × [u8 colX, u8 rowY], u8 ptsPerTile(10), u8 bonusDropCnt(0)]` (`sub_4F93D6`)**。
+     - 開局隨 `S->C 113` 推播 **`S->C 178 [u8 cnt, cnt × [u8 colX, u8 rowY, u8 slotIdx]]` (`sub_4F88AD`)** 初始化各玩家出生格領地；水球十字水柱引爆或 `C->S 139` 佔領新格時即時廣播 **`S->C 179 [u8 slotIdx, u8 cnt, cnt × [u8 colX, u8 rowY], u8 ptsPerTile(10), u8 bonusDropCnt(0)]` (`sub_4F93D6`)**。
    * **12 人聊天咖啡廳 `CChattingStage` (`Stage 17` `0x004B6418`) 與 `CExchangeLobbyStrategy` (`category = 128`) 完整支援**：
      - 經直接比對 `CA.exe` `.rdata` 虛擬函式表 (`0x003B4388` vs `0x003B44CC`) 確認：
        - 一般頻道建房回應 `S->C 79` (`CNormalLobbyStrategy::sub_4CCE53` `0x004CCE53`) 完整結構為 `[u8(0), u16 dispIdx, u32 roomUid, u8 hasPw, u8 gameMode, u8 assignedSlot(0)]`；
@@ -2468,7 +2500,7 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
    * **`CA.exe` 全 166 個真實 C->S Opcode 100.0% 明確路由覆蓋 (`unhandledOpcodes === []`)**：
      - 針對 `CA.exe.c` 所有 `COutPacket` 建構呼叫點逐一交叉比對，補齊最後全部遺漏 C->S 封包：
        - 對戰內封包：**`C->S 111 []`** (`0x004EBAA0` `CGameStage` 載入握手)、**`C->S 112`** (地圖物件同步)、**`C->S 129 [u8(1)]`** (`0x004F5E57` 獎勵關卡結束確認)、**`C->S 130 [u8(1)]`** (`0x004F5EFF` 連續闖關換關確認)、**`C->S 135 [5 × u32]`** (`0x004EA8FA` 20B P2P 遙測)、**`C->S 143 [str petCmd, u8 slot, u8 arg]`** (`0x00587967` 寵物主動技能/破泡救援 -> `S->C 144` sub-op `0x7`)、**`C->S 148 [u8 slotOrNeg1, u32 uid, u8 sub]`** (`0x004EAB99` 結算確認)；
-       - 大廳/商城/社群封包：**`C->S 31 [u8 lp(1), keyStr id, keyStr pw]`** (`0x005D8494` 大廳動態加入 2P 副帳 -> `S->C 16` `lp=1`)、**`C->S 284 [] -> S->C 243`** (`0x005CE8CC` `CNexonClubDlg` 公會名冊)、**`C->S 294 [] -> S->C 241`** (`0x004BC2DF` 大廳階級/天梯晉升彈窗查詢)、**`C->S 303 [u8 lp] -> S->C 248`** (`0x005509BE` 台版原生任務日誌查詢，同時支援 `C->S 318` 商城隧道包裝！)、**`C->S 308 []`** (`0x005BFDB5` 關閉轉蛋視窗)、**`C->S 310 [u8 lp]`** (`0x004BD615` `"GiveDelivered"` 禮物送達確認)、**`C->S 315 [u32 basketId, u8 lp] -> S->C 259`** (`0x005BFCE0` 指定轉蛋池預覽)、**`C->S 338 []`** (`0x0058C59B` `CShopStageNew` Cash 餘額重整)。
+       - 大廳/商城/社群封包：**`C->S 31 [u8 lp(1), keyStr id, keyStr pw]`** (`0x005D8494` 同機 2P 追加憑證——建包器帶 login 路由守衛且反編譯無呼叫點＝死碼，伺服器僅在登入角色連線處理 -> `S->C 16` `lp=1`)、**`C->S 284 [] -> S->C 243`** (`0x005CE8CC` `CNexonClubDlg` 公會名冊)、**`C->S 294 [] -> S->C 241`** (`0x004BC2DF` 大廳階級/天梯晉升彈窗查詢)、**`C->S 303 [u8 lp] -> S->C 248`** (`0x005509BE` 台版原生任務日誌查詢，同時支援 `C->S 318` 商城隧道包裝！)、**`C->S 308 []`** (`0x005BFDB5` 關閉轉蛋視窗)、**`C->S 310 [u8 lp]`** (`0x004BD615` `"GiveDelivered"` 禮物送達確認)、**`C->S 315 [u32 basketId, u8 lp] -> S->C 259`** (`0x005BFCE0` 指定轉蛋池預覽)、**`C->S 338 []`** (`0x0058C59B` `CShopStageNew` Cash 餘額重整)。
    * **`sub_4F8260` (`0x004F8260`) 完整對戰模式表補齊**：
      - 完整對齊 `CA.exe` 全部原生模式分支：`0`=一般/團體戰、`1`=`CKartComponent` (`0x005016B5` 跑跑卡丁車聯動競速；`subRule !== 1` 時向下相容測試復活戰)、`2`=`CBulaComponent` (`0x004F9765`)、`3`=`CEvent2004Component` (`0x004FE9BA` 節慶禮物活動；`subRule !== 3` 時相容合作模式)、`4`=`CRabbitCatchComponent` (`S->C 155`)、`10`=`CSurvivalComponent` (`S->C 152/159`)、**`11`=`CHedgehogComponent` (`0x004FFB32` + `CGOHedgehog` `0x005005D5` 刺蝟變身模式：任何隊伍玩家觸碰受困水泡皆可直接刺破擊殺！)**、`12`=`CCaptainComponent` (`0x004FDCF0`)、`13`=`CTimebombComponent` (`0x00509CA8`)、`14`=`CStageClearComponent` (`S->C 160/161/266`)、`15`=`CPracticeComponent`。
    * **獎勵關卡 `CBonusComponent` (`0x004F842F`) 與多關卡連續闖關切換 (`S->C 166` `sub_4F59E4` `0x004F59E4` ⇄ `C->S 129 / 130`)**：
@@ -2507,7 +2539,7 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
      - **`0xF` 救命幣原地復活解泡 `CGORescueCoinEffect` (`0x0044EB32` -> `case 0xFu`)**：解析 `C->S 113` 並廣播 **`S->C 144 [u8 (0xF0|slot), u16 px, u16 py, u8 consumeCoin(0|1), (if 1: u32 itemUid)]`** 立即解除受困狀態並於 `consumeCoin == 1` 時扣除背包道具；
      - **`0x9` 彈簧跳躍 `[u8 dstRowY, u8 dstColX, u8 ((dist<<4)|dir)]` (`0x0044B432`)**、**`0xA / 0xB` 惡魔詛咒/藥水解咒 `[]`**、**`0x4` 陣亡裝備噴飛散落 (`0x004ECDC3`)**；
      - **障礙地雷與觸發**：`C->S 121` 空地佈雷 `(b0 & 0xC0) != 0` -> **`S->C 146 [u8 flags, u8 rowY, u8 colX]` (`0x004EEB75` `CGOObstacleTrap`)**；`C->S 118` `subOp=4` 踩雷 -> **`S->C 180 [u8 slotIdx, u8 rowY, u8 colX]` (`0x004EC7F1`)**、`subOp=2` / 怪物掉寶 -> **`S->C 181 [u8 slotIdx, u8 itemType, u8 rowY, u8 colX]` (`0x004ECC9B`)**；
-     - **幽靈復活、飛機空投、關卡同步與踢除**：陣亡轉幽靈 **`S->C 158 [u8 slotIdx]` (`"RebirthToGhost"`)**、飛機空投補給 **`S->C 169 [u8 planeIdx, u32 tickMs, u8 cnt, cnt × [u8 colX, u8 rowY, u8 sub, u8 itemType]]` (`0x004ED3B6` `"Game/AirPlane1"`)**、關卡物件同步探測 **`S->C 150 [] -> C->S 114 [u16 p1, u16 p2, u16 cnt, cnt × [u8, u8]]` (`0x0050EA21` 已檢視客戶端路徑；Server 每筆按兩個 u32 解析，格式不符)**，以及網路異常/外掛踢除 **`S->C 190 []` (`"BadNetwork"`) / `S->C 191 [u8 slotIdx]` (`"BannedByHack2"`)**。
+     - **幽靈復活、飛機空投、關卡同步與踢除**：陣亡轉幽靈 **`S->C 158 [u8 slotIdx]` (`"RebirthToGhost"`)**、飛機空投補給 **`S->C 169 [u8 planeIdx, u32 tickMs, u8 cnt, cnt × [u8 colX, u8 rowY, u8 sub, u8 itemType]]` (`0x004ED3B6` `"Game/AirPlane1"`)**、關卡物件同步探測 **`S->C 150 [] -> C->S 114 [u16 p1, u16 p2, u16 cnt, cnt × [u8, u8]]` (`0x0050EA21` 已檢視客戶端路徑；Server 已改按客戶端 `[u8 colX, u8 rowY]` 對解析（原按兩個 u32 解析的分歧已修）)**，以及網路異常/外掛踢除 **`S->C 190 []` (`"BadNetwork"`) / `S->C 191 [u8 slotIdx]` (`"BannedByHack2"`)**。
    * **全彩 RGB 系統公告、榮譽勳章、ID 前綴搜尋、無限期道具切換與自由市場逾期回收 (`CChatStage` / `CLobbyStage`)**：
      - 支援全彩 RGB 橫幅 **`S->C 249 [str msg, u32 fgRgb, u32 bgRgb]` (`0x004AE30E`)**、榮譽勳章授予 **`S->C 226 [u8 popup, str nick, u32 mark]` (`0x004AFB07`)** 與房間即時更新 **`S->C 234 [str nick, u32 mark]` (`0x004B8DD6`)**、玩家 ID 前綴搜尋視窗 **`S->C 267` (`0x004B0848` `CGameIdListDlg`)**、無限期屬性切換提示 **`S->C 288 []` (`0x004AE6CD` `"ToggleItemUnlimited"`)**，以及登入大廳與 GM 一鍵回收逾期自由市場拍賣品並歸還背包 **`S->C 278 [str sellerNick, u32 cnt, cnt × u32 shopItemId]` (`0x004C5863` `"UMItemExpired1"`)**。
 15. **全系統深度三方交叉盤點缺口清零 (`Wave 11 CA.exe.c × Fx.idd × Server Cross-Audit` — 17/17 E2E Suites, 35,511 Assertions, `166/166` C->S + `169` S->C Opcodes)**：
@@ -2519,13 +2551,13 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
      - 實作賽後自 `Stage 15: CGameStage` 切回 `Stage 12: CPrepareStage` 之關鍵轉場封包 **`S->C 153 [u8 modeType, u8 gameMode, (if cat==77: 3 × [u8(1), 3B slotState])]` (`0x004F2D1A`)**，於客戶端確認結算榜單 (`C->S 148` / `C->S 150`) 或結算後 `4.5s` 自動推播，消除結算後卡在戰場畫面的死鎖；
      - 實作自商場/自由市場按下返回原房間 **`C->S 82 [u16 dispIdx, u32 roomUid]`**，自動關閉商城隧道、還原 `StageId.Prepare / Chatting` 並重發完整房間狀態 (`S->C 109 / 114 / 102 / 106`)。
    * **卡丁車圈數名次 HUD (`S->C 164` `0x004EE5E6`) 與終點結算 (`C->S 127` `0x004EA2F2`)、塗地模式完整三封包 (`C->S 138/139/140`) 及機關引爆 (`C->S 109 -> S->C 137`)**：
-     - 區分卡丁車模式下的 **`C->S 127 [u8 slotIdx]`（衝過終點線觸發 `S->C 148` 結算，絕不誤踢回大廳！）** 與 **`C->S 128 [u8 slotIdx, u8 completedLaps, u8 nextCp]` -> 廣播 17-byte `S->C 164 [u8(1), 8 × [u8 rank, u8 completedLaps]]`**（自動喚起客戶端最後一圈 `"MP3/Kartfast"` 加速音樂與 `CGOHurryUpGlyph` 提示！）；
-     - 補齊 `CBulaComponent` **`C->S 138 -> S->C 178` 塗色軌跡同步**、**`C->S 139 -> S->C 179` 圈地獎勵掉落同步** 與 **`C->S 140` 全滿結算**，以及 `CGOBomb` **`C->S 109 -> S->C 137` (`0x004EC8CB`)** 機關引爆同步與 Sudden Death 縮圈硬牆 `HardWall = 3`。
+     - 區分卡丁車模式下的 **`C->S 127 [u8 slotIdx]`（終點線事件；僅限本人席位、純解析不再結算——結算改由移動驅動的檢查點推進與對局逾時等伺服器權威路徑負責，絕不誤踢回大廳！）** 與 **`C->S 128 [u8 slotIdx, u8 completedLaps, u8 nextCp]`（僅限本人席位、純解析回廣播：不寫入圈數也不改寫預期檢查點——進度計數完全由伺服器的移動檢查點推進擁有，164 HUD 每次由伺服器狀態重建，客戶端報告無法短路檢查點序列或強制完賽）-> 廣播 17-byte `S->C 164 [u8(1), 8 × [u8 rank, u8 completedLaps]]`**（自動喚起客戶端最後一圈 `"MP3/Kartfast"` 加速音樂與 `CGOHurryUpGlyph` 提示！）；
+     - 補齊 `CBulaComponent` **`C->S 138 -> S->C 178` 塗色軌跡同步**、**`C->S 139 -> S->C 179` 圈地獎勵掉落同步**（兩者 slot 欄位僅接受發送者**本人席位**，他人席位整包拒收）與 **`C->S 140` 全滿結算**（依伺服器 tally 決勝——領地本身由客戶端回報，結算時機維持該模式 client-paced 語意，20Hz 逾時為後盾），以及 `CGOBomb` **`C->S 109 -> S->C 137` (`0x004EC8CB`)** 機關引爆同步與 Sudden Death 縮圈硬牆 `HardWall = 3`。
    * **全 Stage UI 狀態鎖解鎖、返回選頻 (`C->S 13 -> S->C 75`, `C->S 9 -> S->C 76`)、檢舉紀錄持久化 (`C->S 105`)、雙連線商城同步與 NAT 純 `MTUDPBase` 自動綁定**：
      - 解鎖 `CStage` 雙分頁鎖（**`C->S 64 -> S->C 69`** 解鎖 `+1016`、**`C->S 80 -> S->C 66`** 解鎖 `+2030`）、公會快取查詢（**`C->S 69 [u32 guildId] -> S->C 65`** `0x0049F066`）、找人等待窗鎖（**`C->S 68 -> S->C 70 + S->C 71`** 解鎖 `+1558` `"WaitPlease"`）、預設角色儲存（**`C->S 73`**）與天梯查詢（**`C->S 74 -> S->C 89`** `0x004B992F`）；
      - 解鎖 `CPrepareStage` 房名/模式變更（**`C->S 84 -> S->C 93`** `0x004D6BC2`）、讓分變更鎖（**`C->S 96 -> S->C 108 [u8, u16]`** 解鎖 `+1988 == 8`）、開戰地圖解析與失敗解鎖（**`C->S 93 [i32 resolvedMapId, ...]`** + 失敗回 **`S->C 112`** 解鎖 `+1988 == 3`），並支援檢舉視窗 **`C->S 105`** 寫入 SQLite `player_reports` 表；
-     - 補齊返回頻道選擇畫面 **`C->S 13 [] -> S->C 75 [u32(0)]` (`0x004B94A6`)** 與 **`C->S 9 [u32 skey] -> S->C 76 [u32 skey, u8(1), SmartStream(channel2)]` (`0x004B945F`)**、獨立 `:3850` 商城連線鏡像同步 `:3840` 主連線背包/紙娃娃 (`S->C 16/17/78/197`)、無限復活讀秒斷線清理 (`rt.respawnAtMs = 0`)，以及對稱型 NAT 純 `MTUDPBase` (`0x01`) 封包自動對映 `uid` 轉發。
-16. **未實作 S->C 封包深度二進位盤點與真機對話框/練習場/交誼廳/GM管控全面補齊 (`Wave 12 Deep Binary Audit & S->C Gameplay Implementation` — 18/18 E2E Suites, 35,608 Assertions, `166/166` C->S + `187` S->C Opcodes)**：
+     - 補齊返回頻道選擇畫面 **`C->S 13 [] -> S->C 75 [u32(0)]` (`0x004B94A6`)** 與 **`C->S 9 [u32 skey] -> S->C 76 [u32 skey, u8(1), SmartStream(channel2)]` (`0x004B945F`)**、獨立 `:3850` 商城連線鏡像同步 `:3840` 主連線背包/紙娃娃 (`S->C 16/17/78/197`)、無限復活讀秒斷線清理 (`rt.respawnAtMs = 0`)，以及對稱型 NAT 純 `MTUDPBase` (`0x01`) 封包自動對映 `uid` 轉發；反編譯補證客戶端 `0x004B94A6`（S→C 75 處理器）收後另發 **`C->S 9 [u32 web_session_id]`、`C->S 83` 與條件式 `C->S 338`**（`sub_4B94A6`），且頻道連線上的 **`C->S 10` 重選**由經 `C->S 6` 交接驗證的 `channelSessionId` 標記允許 retarget（記錄重新簽發即失效，stale 連線僅得重導向、不改記錄）。
+16. **S->C 封包深度二進位盤點與真機對話框/練習場/交誼廳/GM管控全面補齊（原未實作項，Wave12 已完成）(`Wave 12 Deep Binary Audit & S->C Gameplay Implementation` — 18/18 E2E Suites, 35,608 Assertions, `166/166` C->S + `187` S->C Opcodes)**：
    * **`S->C 78` (`0x004B990D`) / `S->C 262` (`0x0054466F`) 共用解析器 `sub_5935DC` 位元組錯位修正與 `C->S 273` (`sub_5816F4` `0x005816F4`) 增量換裝批次落庫**：
      - 反編譯 `sub_5935DC` 證實 **`S->C 78` 與 `S->C 262` 第一欄位直接讀取 `u32 equippedCount`** `[u32 count, count × [u8 zeroBasedSlot(0..11), u32 itemUid, str itemCode]]`（修正舊版 `case 99` 多寫前導 `u8 localSlot` 導致 `CStage` 紙娃娃槽位解析錯位之重大真機 Bug！）；
      - 完整實作商場/更衣室核心批次換裝封包 **`C->S 273` (`sub_5816F4`)** `[u8 subOp(0=購物籃/轉蛋, 1=離開商場, 2=套用換裝, 4=關閉更衣室), u8 lp, u16 dirtyCnt, dirtyCnt × [u8 equipSlot1Based(0=卸下, 1..12=槽位), u32 itemUid], (opt 2B)]`：透過 SQLite 交易 `applyDirtyEquipBatch()` 增量更新異動槽位（完整保留未異動之已穿戴裝備！），推播 `S->C 78 + 262 + 196` 與房間內 `S->C 121`；且當玩家自房間內開啟商場離開 (`subOp == 1 && session.roomNo > 0`) 時嚴格保留 `session.roomNo` 不誤踢回大廳！
@@ -2538,10 +2570,10 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
    * **12 人交誼廳咖啡館大廳房卡 (`S->C 84` `0x004C1C0A`) 與 4-Byte 座位同步 (`S->C 104` `0x004B2BF3` + `S->C 107` `0x004B22AE`)**：
      - `writeRoomListEntryPacket()` 於 `room.isChatRoom === true` 時自動推播交誼廳專屬 **`S->C 84` (`sub_4C1C0A`)** `[u16 dispIdx, u32 roomUid, str title, u8 cur, u8 max(12), u8 sceneId, u8 state, u8 hasPw, u32 flags, u8 subRule]`；房間內座位開關精確推播 `S->C 107` (1B 解鎖 `+1983 == 2`) 與 **4-byte `S->C 104 [u8 seatIdx, 3B slotState]`**（不寫第 5 byte，避免串流溢位）。
    * **GM 房間管控視窗 `CAdminControlRoom` (`C->S 104` `0x004BE3C5`)、天梯配對等待 (`S->C 118 / 119`)、自由市場轉場 (`C->S 323 -> S->C 269`)、家族改名 (`C->C 322 -> S->C 213`) 與戰場/系統 18 組新 S->C 封包**：
-     - 舊 Server 將 **`C->S 104 [u16 dispIdx, u32 roomUid, u8 cmd]`** 視作房間管理，0 關房、1 重設房名密碼、2 發警告，但未驗證 GM 權限；現在一律不處理，合法的該路徑管理功能也暫停。客戶端語意與其他 GM 路徑仍待確認；
+     - 舊 Server 將 **`C->S 104 [u16 dispIdx, u32 roomUid, u8 cmd]`** 視作房間管理，0 關房、1 重設房名密碼、2 發警告，但未驗證 GM 權限；**客戶端語意已補（decomp 批）**：建包器 `sub_4BE3C5`＝`[u16 *(this+520), u32 *(this+524), u8 cmd]`（this+130/131 即 ctor 參數 `(dispIdx, roomUid)`）；來自 `CAdminPopupDlg`（title `"Admin Popup Dlg"`）——房間清單條目點擊開窗、4 列自繪命令（`sub_4BE663` y=0/21/42/63，hover `sub_4BE569` 記 `+128`），control **514** 以游標命中列得 **cmd∈{0,1,2,3}**（≥4 即 return 不發）；**第4 列語意已定（第三十六輪）＝Etc 其他類**（ctor 字串鍵 BangPok/Trick/Lechery/Etc→this+132/138/144/150、text 資源 dword_929D68；列由 `Etc/Popup_Bg` 皮膚繪製），其他 GM 路徑未再發現建包點。現在一律不處理（fail-closed，`packet-router.test` pin），合法的該路徑管理功能也暫停；
      - 補齊頻道登入初始化三封包：**`S->C 207` (`0x004BCABF` 頻道與 `CHighLevelMacroDetector` 防巨集組態)**、**`S->C 237` (`0x004BA3ED` 商城旗標表 `j+2015`)** 與 **`S->C 206` (`0x005180A6` `CQuestManager` 壓縮 SmartStream 動態任務表)**；
-     - 補齊大廳與社群封包：**`S->C 29` (`0x004C5EB3` `CEventNoticeDlg` 活動公告獎勵彈窗)**、**`S->C 118 / 119` (`"LadderWait" / "LadderCancel"`)**、**`S->C 124` (`"InvalidTMItem"` 裝備限制)**、**`S->C 185` (`0x004BC508` `"UserRestrict%d"` 懲處禁言通知)**、**`C->S 323 -> S->C 269 [u8(1)] + S->C 282` (`CLobbyStage::sub_4C7B10` 進入自由市場 `Stage 20`)** 與 **`C->S 322 [str nick, str club] -> S->C 213` (`0x004BC337` `"NXClubHasChanged"`)**；
-     - 補齊對戰內封包：**`C->S 108 -> S->C 136 [u8 slotIdx]` (`0x004EA206` 載入完畢廣播)**、獎勵關卡 **`S->C 167` (`0x004EE4DF` `"Mp3/Bonus"` + `CGOBonusGlyph`)**、連續闖關換關 **`S->C 168` (`0x004F4461` `CGOStageChangeGlyph` + `"Item/Shield"`)**、叢集噴寶 **`S->C 151` (`0x004F24A6`)**、地板 RLE 同步 **`S->C 173` (`0x004EE764`)**、計時器同步 **`S->C 174` (`0x004EA592`)**，以及 3-byte **`C->S 153 [u8 slot, u8 stages, u8 grade]` (`0x0050E735` `CStageClearComponent`)** 可觸發結算；短於 3 bytes 不處理，但完整封包的權限及對局狀態仍未充分驗證。
+     - 補齊大廳與社群封包：**`S->C 29` (`0x004C5EB3` `CEventNoticeDlg` 活動公告獎勵彈窗)**、**`S->C 118 / 119` (`"LadderWait" / "LadderCancel"`)**、**`S->C 124` (`"InvalidTMItem"` 裝備限制)**、**`S->C 185` (`0x004BC508` `"UserRestrict%d"` 懲處禁言通知)**、**`C->S 323 -> S->C 269 [u8(1)] + S->C 282` (`CLobbyStage::sub_4C77C2`（內含 site `0x004C7B10`）進入自由市場 `Stage 20`)** 與 **`C->S 322 [str nick, str club] -> S->C 213` (`0x004BC337` `"NXClubHasChanged"`)**；
+     - 補齊對戰內封包：**`C->S 108 -> S->C 136 [u8 slotIdx]` (`0x004EA206` 載入完畢廣播)**、獎勵關卡 **`S->C 167` (`0x004EE4DF` `"Mp3/Bonus"` + `CGOBonusGlyph`)**、連續闖關換關 **`S->C 168` (`0x004F4461` `CGOStageChangeGlyph` + `"Item/Shield"`)**、叢集噴寶 **`S->C 151` (`0x004F24A6`)**、地板 RLE 同步 **`S->C 173` (`0x004EE764`)**、計時器同步 **`S->C 174` (`0x004EA592`)**，以及 3-byte **`C->S 153 [u8 slot, u8 stages, u8 grade]` (`0x0050E735` `CStageClearComponent`)** 階段清除摘要 ACK；短於 3 bytes 不處理，完整封包也只解析、不再觸發結算（結算全由伺服器權威路徑負責）。
 17. **全數活躍 S->C 封包清零盤點、商場返回備戰室 UI 解鎖與雙房自動天梯配對引擎 (`Wave 13 Complete CA.exe.c S->C Audit & 2-Room Automatic Ladder Matchmaking` — 19/19 E2E Suites, 35,694 Assertions, `166/166` C->S + `220` S->C Opcodes)**：
    * **備戰室開啟商場/更衣室狀態鎖 `*(this + 1988) == 9` 完整解鎖 (`S->C 48` `0x004D1878` + `S->C 260` `0x004D2D9E`) 與大廳忙碌解鎖 (`S->C 67` `0x004C192A`)**：
      - 反編譯 `CA.exe.c` (`0x004D6080` / `0x004D614D` -> `sub_4BAACB` `C->S 316`) 揭露真機關鍵互動：玩家於備戰室 (`Stage 12`) 內開啟商場或更衣室時，客戶端會將 `*(this + 1988) = 9` 並鎖定所有房間按鈕；當玩家關閉商場 (`C->S 273 subOp=1`) 或關閉更衣室 (`subOp=4`) 且 `mainSess.roomNo > 0` 時，伺服器自動推播 **`S->C 48 []` (`0x004D1878`)** 將 `*(this + 1988)` 歸零解鎖 UI，並推播 **`S->C 260 [u8 lpIdx]` (`0x004D2D9E`)** 即時刷新角色預設藍寶/囡囡外觀與觸發 `C->S 150` 狀態同步；若於大廳 (`roomNo == 0`) 離開商場則推播 **`S->C 67 []` (`0x004C192A`)** 清除 `*(dword_929D6C + 128) = 0`。
@@ -2562,7 +2594,7 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
      - 將原本 `auth-handler.ts` 內之 no-op 登入輔助封包全面升級為真實 SQLite 邏輯：**`C->S 3 [str id] -> S->C 5 [u8 status]` (`0x00566975` 帳號重複檢查)**、**`C->S 32 -> S->C 62 [u8 status]` (`0x00494079` 身分證預檢)**、**`C->S 4 -> S->C 6 [u8 status]` (`0x005690F0` 註冊新帳號寫入 SQLite 並開啟 `CNewUserSuccessDlg`)**、**`C->S 29 / 46 -> S->C 61` (`0x00567CCD` 台灣 `perm(13)==0` `"ShowPasswd"` `[u8(0), str loginId, str hint]` / `"NCNotExistUser"`)**、**`C->S 34 / 35 -> S->C 59` 為舊版帳號狀態查詢；`C->S 36` 的舊密碼更新已停用並回傳失敗（安全保守處理，非相容性證明）**；
      - 實作台灣 `CNation == 8` (`perm(17) == 1`) 專屬之 **`C->S 5 -> S->C 11` (`0x00567B0F` 含 `u8 perm17Mode = 0` 之擴充伺服器公告表)**、**`C->S 27 [u8 regionCode]`**、**`C->S 40 [u8(0)] -> S->C 50` (`0x004A27CB` `19B` `CPermissionMan` 權限群組同步)**，以及選服階段 **`S->C 52 [u32 lpIdx, u32 bonusPt]` (`0x004B9D05`)**。
    * **任務領獎 (`C->S 44 -> S->C 186 + S->C 248`)、問號禮券輪盤金幣袋 (`C->S 285 -> S->C 214`)、寵物刪除同步 (`S->C 215`) 與大廳紅利氣條/橫幅 (`S->C 264 / 286`)**：
-     - 實作 `CQuestDlg` **`C->S 44 [u8 lp, u32 questId, u32 slot]` (`0x0055297E`)**：呼叫 `db.claimQuestReward()` 發放任務 Lucci 與 EXP 獎勵，並同步推播 **`S->C 186`** 與 **`S->C 248` (`28B` 任務紀錄表)**；
+     - 實作 `CQuestWnd` **`C->S 44 [u8 lp, u32 questId, u32 slot]` (`0x00551AE2`)**：呼叫 `db.claimQuestReward()` 發放任務 Lucci 與 EXP 獎勵，並同步推播 **`S->C 186`** 與 **`S->C 248` (`28B` 任務紀錄表)**；
      - 實作 `CExchangeCouponDlg` `"Shop/S_BtStart"` **`C->S 285 []` (`0x005B76C2` / `0x00536DF0`)**：隨機發放 `100 / 200 / 500` Lucci 金幣袋並回傳 **`S->C 214 [u32(2), u32 coinAmount, u32 newLucci]` (`0x005396F0` / `0x005B7A7B`)** 與 **`S->C 264`**；
      - 當 `C->S 283` 回收/刪除寵物道具 (`category == 11`) 時額外推播 **`S->C 215 [u32 petItemUid]` (`0x0053C550 -> sub_58225F`)** 清除 `CShopStageNew` (`this + 69948`) 之 `12B` `CPet` 快取；頻道進入與 GM 面板支援推播 **`S->C 264` (`0x004B0FA0` 紅利氣條與提示)** 及 **`S->C 286 []` (`0x004B0EE0` `0B` 頻道歡迎橫幅刷新)**。
    * **戰場存活心跳 (`S->C 125` `0x005ECBF0`)、`CComponent` 動態腳本事件路由 (`S->C 149` `0x004EB0BB`) 與 `CNetSyncMan` 陣亡靈魂物件生成 (`S->C 175` `0x0057B430`)**：
@@ -2573,11 +2605,11 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
    * **`CSessionStage::sub_4B7DF2` (`0x004B7DF2`) 超級房皇冠標章 **`S->C 134 [u8 superRoomFlag]`** 完整實作**：
      - 完整反編譯 `CSessionStage::sub_4B7DF2` 發現隱藏於基礎類別之 **`S->C 134`**：讀取 `1` byte `superRoomFlag` 寫入 `j[2014]`，直接控制 `CPrepareStage` 超級房皇冠標章 (`this + 8814`)！伺服器於進房 (`sendFullRoomStateToJoiner`)、房主離房轉移 (`removeSessionFromRoom` 自動依新房主是否持有 `superroom` 通行證或 `vipFlag >= 2` 重算)及 GM `POST /api/gm/super-room` 即時推播 `S->C 134`；`/superroom` 指令已停用。
    * **`CGameMsgCache` (`0x004E8A8A..0x004E9399`) 全 8 組戰場快取重傳封包與 `S->C` 清除確認 (`sub_4E92BB` / `sub_4E9326`) 100% 二進位對齊**：
-     - **`C->S 108` (`sub_4E8DC1` `0x004E8DC1` <- `sub_4EE238`, `9B`)**：當戰場傳入 `9`-byte `[u8 (((dir+4)<<4)|slot), u16 bombUid, u8 srcX, u8 srcY, u8 dstX, u8 dstY, u16 distMs]` 時，精確執行鞋子踢水泡位移並廣播 **`S->C 139`** (`0x004EC6AE` `n3 > 3 -> sub_442542`)，同時把不足 9B 的負載（包含 2–8B）按載入就緒處理，送 `S->C 135 + 136`；此為伺服器行為，客戶端短負載來源及完整相容性未證實；
+     - **`C->S 108` (`sub_4E8DC1` `0x004E8DC1` <- `sub_4EE238`, `9B`)**：當戰場傳入 `9`-byte `[u8 (((dir+4)<<4)|slot), u16 bombUid, u8 srcX, u8 srcY, u8 dstX, u8 dstY, u16 distMs]` 時，精確執行鞋子踢水泡位移並廣播 **`S->C 139`** (`0x004EC6AE` `n3 > 3 -> sub_442542`)，同時把不足 9B 的負載（包含 2–8B）按載入就緒處理，送 `S->C 135 + 136`；此為伺服器行為（防禦路徑保留）；**第四十五輪定案：全 decomp 唯一 108 發送者 `sub_4E8DC1` 固定 9 bytes（快取閘、7 欄寫滿）——無短形/空負載發送者，<9B 路徑＝伺服器防禦死碼**；載入就緒真徑＝`C->S 111 []`（0x004EBAA0），`S->C 135` 已改掛該握手（每 session 一次性）
      - **`C->S 110` (`sub_4E8D41` `0x004E8D41` <- `sub_4EE0B1`, `6B`)**：修正重大真機陷阱！真機推動可推箱超過 5 幀時會由 `CGameMsgCache` 發送 `6`-byte `C->S 110 [u8 blockSubType, u8 srcRowY, u8 srcColX, u8 dstRowY, u8 dstColX, u8 slotIdx]`——現已改為更新 `match.blockGrid` 並廣播 **`S->C 140`** (`0x004EC806` `6B`)，徹底杜絕真機推箱誤觸 `0`-byte 提前退房邏輯！
-     - **`C->S 111` (`sub_4E8BEA` `0x004E8BEA`, `3B`) ⇄ `S->C 141` (`sub_4ECAAA` `0x004ECAAA`)**：真機撿取戰場道具發送 `3`-byte `[u8 slotIdx, u8 dropUid, u8 itemTypeId]`，伺服器套用完整能力值/坐騎/護盾/空投並回廣播 **`S->C 141`** 觸發客戶端 `sub_4E92BB` 清除 `CGameMsgCache + 12058` 重傳佇列（並向下相容 `0B` 心跳 -> `S->C 125`）；
+     - **`C->S 111` (`sub_4E8BEA` `0x004E8BEA`, `3B`) ⇄ `S->C 141` (`sub_4ECAAA` `0x004ECAAA`)**：真機撿取戰場道具發送 `3`-byte `[u8 slotIdx, u8 dropUid, u8 itemTypeId]`，伺服器套用完整能力值/坐騎/護盾/空投並回廣播 **`S->C 141`** 觸發客戶端 `sub_4E92BB` 清除 `CGameMsgCache + 12058` 重傳佇列（並向下相容 `0B` 心跳 -> `S->C 125`）；拾取套用與 `C->S 141` 相同的完整性閘（drop 存在、本人席位、鄰格、以記錄型別為準）；
      - **`C->S 112` (`sub_4E8C5B` `0x004E8C5B`, `3B`) ⇄ `S->C 142` (`sub_4EB01C` `0x004EB01C`)**：真機踩踏地面座標陷阱/物件發送 `3`-byte `[u8 slotIdx, u8 rowY, u8 colX]`，伺服器清除陷阱並回廣播 **`S->C 142`** 觸發客戶端 `sub_4E9326` 清除 `CGameMsgCache + 12378` 重傳佇列；
-     - **`C->S 120` (`sub_4E8CCC` `0x004E8CCC`, `8B`) ⇄ `S->C 145` (`sub_4EA9CC` `0x004EA9CC` `CGODart`)**：真機投擲飛鏢發送 `8`-byte `[u8(0), u16 px, u16 py, u8 dir, u16 slotIdx]`，廣播 `S->C 145` 並即時射線刺破水泡引爆（向下相容 `0..1B` 時間到平手結算）；
+     - **`C->S 120` (`sub_4E8CCC` `0x004E8CCC`, `8B`) ⇄ `S->C 145` (`sub_4EA9CC` `0x004EA9CC` `CGODart`)**：真機投擲飛鏢發送 `8`-byte `[u8(0), u16 px, u16 py, u8 dir, u16 slotIdx]`，廣播 `S->C 145` 並即時射線刺破水泡引爆（向下相容 `0..1B` 時間到平手結算——但僅在伺服器自身時鐘已到期時生效，與 20Hz 逾時共用 `settleMatchOnTimeout`，提前請求只解析不結算）；
      - **`C->S 134` (`sub_4E8E54` `0x004E8E54` <- `sub_4EDA3C` `0x004EDA3C`, `8B`) ⇄ `S->C 171` (`sub_4EC561` `0x004EC561`, `6B`)**：新增明確處理坐騎/手套越障拋投道具封包 `[u8 ((dir<<4)|slot), u8 itemTypeId, u8 srcRowY, u8 srcColX, u8 dstRowY, u8 dstColX, u16 bounceSteps]`，同步落地道具並廣播 `6`-byte `S->C 171`；
      - **`C->S 142` (`sub_4E8A8A` `0x004E8A8A` <- `sub_4ED954` & `CGOHedgehog::sub_500BC9`, `4B`) ⇄ `S->C 181` (`sub_4EEC85` `0x004EEC85`, `4B`)**：新增明確處理坐騎受擊脫落／刺蝟解除變身彈出坐騎道具 `[u8 slotIdx, u8 mountItemTypeId, u8 dstRowY, u8 dstColX]`，清除坐騎/刺蝟狀態並廣播 `4`-byte `S->C 181`。
    * **`CGORabbit` 抓兔模式跳躍兔子 NPC (`C->S 119` `0x00522107..0x005223AF` `subOp = 0..4` ⇄ `S->C 149` `CGORabbit::sub_522E6C` `0x00522E6C` + `S->C 155`)**：
@@ -2595,12 +2627,12 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
    * **GM 控制台 `/api/protocol` 協定總覽端點 + 清單卡片**：回傳協定清單及舊版計數；`coverageVerification: "catalog-only"` 標記計數並非實際覆蓋率驗證，控制台亦顯示此限制。
    * 測試涵蓋部分處理器及封包流程；仍需使用有效負載、不同狀態及實際客戶端驗證，不能由清單數量推論完整相容性。`/api/status` 的 `unhandledOpcodes` 與 `packetDispatchErrors` 分別統計未匹配與拋出例外的分派。
 
-21. **封包路由診斷與 PvE 傷害防呆**：`PacketRouter` 分別統計未匹配 opcode 與處理器例外；Server 的 `C->S 115/116` 簡化傷害解讀要求對戰階段、完整欄位、存在且存活的目標，及屬於發送 session 且存在於 match 的精確席位；仍可憑自己的席位偽造命中，也不能證明真實客戶端相容。`117` 在 Game 階段暫時忽略、不再將腳本事件當傷害，但真正事件功能尚未實作。
+21. **封包路由診斷與 PvE 傷害防呆**：`PacketRouter` 分別統計未匹配 opcode 與處理器例外；Server 的 `C->S 115/116` 簡化傷害解讀要求對戰階段、完整欄位、存在且存活的目標，及屬於發送 session 且存在於 match 的精確席位，以及攻擊者實際位置與怪物同格或相鄰（40px 網格）；跨圖自席偽造命中已被拒絕。欄位已定案（第一欄＝物件 uid `vtable+160`、第二欄＝攻擊事件參數、script event9 鏈）——第二欄按席位解讀係**保守 fail-closed 簡化**（若真實參數非席位則有效封包被拒，方向安全）；真實客戶端相容仍未證明。`117` 在 Game 階段暫時忽略、不再將腳本事件當傷害，但真正事件功能維持不實作（第三十七輪架構界定＝非缺口）。
 
 > **部署警告**：HTTP GM 控制台與管理 API 預設停用；明確設定 `BNB_ADMIN_PORT` 後才啟用，並綁定 `BNB_BIND_HOST`（預設所有網路介面），沒有身分驗證，且允許跨來源存取。任何能連線的人都可能使用管理功能；僅可在可信任的隔離環境使用，切勿直接暴露到公網。要公開部署須先加上存取控制、TLS 與網路隔離。
 
-> **聊天／處分安全狀態**：C→S 337 原以預設為 1 的 VIP 欄位判斷 GM，現全數忽略。數項直接發放資產、操作對局或全服廣播的測試聊天指令亦停用（完整清單見 README）；`/ladder` 與 `/laddercancel` 現只接受房主連線。其他指令及封包尚未全面審核，交接認證也仍有漏洞，不能對不可信玩家開放。
+> **聊天／處分安全狀態**：C→S 337 原以預設為 1 的 VIP 欄位判斷 GM，現全數忽略。數項直接發放資產、操作對局或全服廣播的測試聊天指令亦停用（完整清單見 README）；`/ladder` 與 `/laddercancel` 現只接受房主連線。聊天指令面已由第二十三輪 A16 審計（23 停用＋18 自發＋2 房主閘）；交接認證已加 S→C4 session key 精確比對＋同 IP 離場連續性准入（A10/A11，見 README）——其他封包尚未全面審核，仍不能對不可信玩家開放。
 
-> **商城入場安全狀態**：`C->S 38` 原可在任何 TCP 角色上只憑封包內 nickname／loginId 附加任意既有帳號（附帶 u32 未驗證），等同繞過 C→S 6 與實驗性嚴格交接直接操作他人資產；現一律 fail-closed，僅接受同一連線已由 C→S 6 附加的帳號，字串與 u32（已檢視為公開 UID）不作身分證據。獨立 `:3850` 商城埠因此無法完成入場，直連商城相容性暫時停用；遊戲內 C→S 316/318 直通隧道不受影響。商城／自由市場階段生命週期封包（`C→S 269/316/317/319/321/324/325/328`）現在也要求已附加帳號，未附加帳號的連線不能開啟隧道或偽造 Shop／UserMarket 階段（影響找人顯示與回房路由）；`shop-social-handler` 其餘會變更資產的封包均已要求 `primaryAccount`，唯讀大廳封包（`C->S 67/69/74/80`）與檢舉 `C->S 105` 也已要求已附加帳號（後者匿名 uid 不再為 0），其餘 session-local 封包仍刻意不加閘。無帳號連線的大廳／房間進入鏈已全面閘門：`C->S 78/77/76`（回大廳、快速加入、指定房間）經 `enterChannelLobby`／`joinRoomAndNotify`／`performQuickJoin` 三個中央檢查點，`C->S 261`（啟用＋Shop stage＋隧道）、`C->S 273`（裝備同步 stage 切換）與 `game-handler` 未列 opcode 的 default（只有實際佔位房間者才進入 Game stage）皆要求已附加帳號，由 `tests/cross-role-auth-observations.test.ts` 的未綁定實測覆蓋。UDP 路徑仍未完成安全審核，`C→S 31` 的角色限制見下方跨角色登入狀態。
+> **商城入場安全狀態**：`C->S 38` 原可在任何 TCP 角色上只憑封包內 nickname／loginId 附加任意既有帳號（附帶 u32 未驗證），等同繞過 C→S 6 與實驗性嚴格交接直接操作他人資產；現一律 fail-closed，僅接受同一連線已由 C→S 6 附加的帳號，字串與 u32（已檢視為公開 UID）不作身分證據。獨立 `:3850` 商城埠因此無法完成入場，直連商城相容性暫時停用；遊戲內 C→S 316/318 直通隧道不受影響。商城／自由市場階段生命週期封包（`C→S 269/316/317/319/321/324/325/328`）現在也要求已附加帳號，未附加帳號的連線不能開啟隧道或偽造 Shop／UserMarket 階段（影響找人顯示與回房路由）；`shop-social-handler` 其餘會變更資產的封包均已要求 `primaryAccount`，唯讀大廳封包（`C->S 67/69/74/80`）與檢舉 `C->S 105` 也已要求已附加帳號（後者匿名 uid 不再為 0），其餘 session-local 封包仍刻意不加閘。無帳號連線的大廳／房間進入鏈已全面閘門：`C->S 78/77/76`（回大廳、快速加入、指定房間）經 `enterChannelLobby`／`joinRoomAndNotify`／`performQuickJoin` 三個中央檢查點，`C->S 261`（啟用＋Shop stage＋隧道）、`C->S 273`（裝備同步 stage 切換）與 `game-handler` 未列 opcode 的 default（只有實際佔位房間者才進入 Game stage）皆要求已附加帳號，由 `tests/cross-role-auth-observations.test.ts` 的未綁定實測覆蓋。UDP 路徑已由 endpoint claim 把關（`canClaimUdpUid` fail-closed＋MTUDP/CRC 測試；B8 自報 UID 為知悉態＝第四十五輪裁決記錄）——整體仍未全面審核，`C→S 31` 的角色限制見下方跨角色登入狀態。
 
-> **跨角色登入狀態**：`C→S 2/11/33` 現在只在登入角色連線處理，頻道與商城連線忽略。客戶端證據：2/11 由登入程式碼觸發（`CLoginStageChina` 區域、`sub_5645E8`/`sub_568075` 登入對話框、Beanfun 啟動流程），建包器帶 `facade+20 == -1` login 路由守衛——`sub_5D828F(1, -1, ...)` 經 `sub_5D409A` 結構上解析為 -1，而頻道連線在 `sub_4C55BA` 以 `(type, id)` 設路由後為表索引；33 在 `CEKeyClientHandler`（`0x00561394`）由 `CLoginStageChina` 分派 eKey 挑戰時建構。此前密碼正確者可在頻道連線以 `C→S 2` 整批換綁帳號、重設選頻階段並覆寫 `sessionsByUid`（含已在线帳號索引）。`C→S 31` **刻意未加**角色閘門：建包器 `0x005D8494` 有相同守衛，但反編譯無任何呼叫點，既有 E2E 又將其建模為大廳 2P 追加，真實發送情境未定；它仍需正確密碼、拒絕停權帳號且只能追加至 2 帳。`C→S 6` 的初次交接現在也只在**頻道連線且階段為登入**時處理；四個發送點——`0x004C55BA` 內聯建包、`sub_5D893D` 經 `0x0056C0C8`、`sub_5D8A3F` 經 `0x004B3BF9`/`0x004B7B3E`（`sub_5D8879` 無文字呼叫點）——全都先關閉舊 socket（`sub_5AA9A8`/`sub_5D8157`）、以頻道表重設路由（`sub_5D828F` → `sub_5D409A` 查 `dword_92E6EC`）、重連成功（`sub_5AC031` → `sub_5D847C` → `sub_5D82E1`）後才在非空 socket 檢查下建包，真實客戶端不會在登入或商城連線上發送初次交接。四者在自動註冊開啟時皆可建帳。同一 UID 的重複綁定現在由**較新的認證連線接管**：其他存活連線持有索引時該連線被斷開（`bindAccountSession`，涵蓋 C→S 2/11/31/33 與嚴格／相容 C→S 6 的全部綁定點），同連線重複登入則釋放不再持有的 UID 索引（`rebindAccountSessions`），避免 `removeSession` 不再走訪的永久髒索引，並同步移除該 UID 的 UDP 端點（`peersByUid`＋`uidByAddrKey`；後者是 relay 帧寄件者認證來源，否則換綁後舊位址仍能冒充該 uid），多連線共持規則與 `removeSession` 相同（仍存活的連線持有該 UID 則保留）；`removeSession` 的條件式刪除保證被踢連線的清理不會解除新擁有者的綁定，頻繁的 FIN／交接競速兩個處理順序都安全。`C→S 31` 追加 2P 帳號時跳過已附加的 uid（同封包重複憑證與跨封包重送皆不產生重複 uid，避免同一 uid 佔兩個房間座位）；接管語意（較新認證連線斷開舊連線）由 `server/tests/cross-role-auth-observations.test.ts`（C→S 31）與 `server/tests/strict-channel-handoff.test.ts`（嚴格 C→S 6）直接覆蓋。
+> **跨角色登入狀態**：`C→S 2/11/33` 現在只在登入角色連線處理，頻道與商城連線忽略。客戶端證據：2/11 由登入程式碼觸發（`CLoginStageChina` 區域、`sub_5645E8`/`sub_568075` 登入對話框、Beanfun 啟動流程），建包器帶 `facade+20 == -1` login 路由守衛——`sub_5D828F(1, -1, ...)` 經 `sub_5D409A` 結構上解析為 -1，而頻道連線在 `sub_4C55BA` 以 `(type, id)` 設路由後為表索引；33 在 `CEKeyClientHandler`（`0x00561394`）由 `CLoginStageChina` 分派 eKey 挑戰時建構。此前密碼正確者可在頻道連線以 `C→S 2` 整批換綁帳號、重設選頻階段並覆寫 `sessionsByUid`（含已在线帳號索引）。`C→S 31` **現在也加了登入角色閘門**：建包器 `0x005D8494` 有相同 `facade+20 == -1` 守衛，且已審全 .text 反編譯（26,982 函式、0x401000–0x7A1B60）無任何呼叫點、`&` 引用或第二個建構點——此建置中為死碼，真實發送情境不存在；登入連線上它仍需正確密碼、拒絕停權帳號且只能追加至 2 帳，頻道／商城連線忽略。`C→S 6` 的初次交接現在也只在**頻道連線且階段為登入**時處理；四個發送點——`0x004C55BA` 內聯建包、`sub_5D893D` 經 `0x0056C0C8`、`sub_5D8A3F` 經 `0x004B3BF9`/`0x004B7B3E`（`sub_5D8879` 無文字呼叫點）——全都先關閉舊 socket（`sub_5AA9A8`/`sub_5D8157`）、以頻道表重設路由（`sub_5D828F` → `sub_5D409A` 查 `dword_92E6EC`）、重連成功（`sub_5AC031` → `sub_5D847C` → `sub_5D82E1`）後才在非空 socket 檢查下建包，真實客戶端不會在登入或商城連線上發送初次交接。自動註冊只影響登入 opcode 2/11/33 的建帳分支，C→S 6 初次交接已不自動建帳。同一 UID 的重複綁定現在由**較新的認證連線接管**：其他存活連線持有索引時該連線被斷開（`bindAccountSession`，涵蓋 C→S 2/11/31/33 與嚴格／相容 C→S 6 的全部綁定點），同連線重複登入則釋放不再持有的 UID 索引（`rebindAccountSessions`），避免 `removeSession` 不再走訪的永久髒索引，並同步移除該 UID 的 UDP 端點（`peersByUid`＋`uidByAddrKey`；後者是 relay 帧寄件者認證來源，否則換綁後舊位址仍能冒充該 uid），多連線共持規則與 `removeSession` 相同（仍存活的連線持有該 UID 則保留）；`removeSession` 的條件式刪除保證被踢連線的清理不會解除新擁有者的綁定，頻繁的 FIN／交接競速兩個處理順序都安全。`C→S 31` 追加 2P 帳號時跳過已附加的 uid（同封包重複憑證與跨封包重送皆不產生重複 uid，避免同一 uid 佔兩個房間座位）；接管語意（較新認證連線斷開舊連線）由 `server/tests/cross-role-auth-observations.test.ts`（C→S 31）與 `server/tests/strict-channel-handoff.test.ts`（嚴格 C→S 6）直接覆蓋。

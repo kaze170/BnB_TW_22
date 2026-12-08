@@ -14,8 +14,10 @@ function testServer() {
   });
 }
 
-// These tests record known unsafe behavior; they do not endorse it.
-test("C2S 6 admits an existing account without any issued token", async () => {
+// These tests record the enforced handoff semantics: initial C->S 6 requires
+// the issued session token (earlier unsafe observations were flipped when
+// token admission landed).
+test("C2S 6 denies an existing account without any issued token", async () => {
   const server = testServer();
   const client = new SimulatedBnbClient();
   try {
@@ -26,13 +28,13 @@ test("C2S 6 admits an existing account without any issued token", async () => {
     const handoff = newC2SPacket(6);
     handoff.writeU8(1).writeStr(account.loginId).writeU32(0);
     client.send(handoff);
-    await client.waitForOpcode(13);
-    expect(server.world.sessionsByUid.get(account.uid)?.accounts[0]?.uid).toBe(account.uid);
+    await expect(client.waitForOpcode(13, 600)).rejects.toThrow("Timed out");
+    expect(server.world.sessionsByUid.has(account.uid)).toBe(false);
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { client.close(); server.stop(); }
 });
 
-test("C2S 6 accepts a client-shaped packet even when its second u32 is not the issued key", async () => {
+test("C2S 6 denies a client-shaped packet whose second u32 is not the issued key", async () => {
   const server = testServer();
   const client = new SimulatedBnbClient();
   try {
@@ -47,8 +49,8 @@ test("C2S 6 accepts a client-shaped packet even when its second u32 is not the i
     handoff.writeU8(1).writeStr(account.nickname).writeU32(account.uid).writeU32(issued.token ^ 1)
       .writeU8(0).writeU32(0).writeU32(0);
     client.send(handoff);
-    await client.waitForOpcode(13);
-    expect(server.world.sessionsByUid.get(account.uid)?.accounts[0]?.uid).toBe(account.uid);
+    await expect(client.waitForOpcode(13, 600)).rejects.toThrow("Timed out");
+    expect(server.world.sessionsByUid.has(account.uid)).toBe(false);
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { client.close(); server.stop(); }
 });
@@ -82,7 +84,7 @@ test("channel selection preserves the transmitted token for its issuing session"
     expect(rec.token).toBe(transmittedToken);
     expect(rec.targetChannelId).toBe(2);
     // Exact comparison now rejects zero and wrong tokens, but does not consume
-    // or expire a record. C2S 6 still does not enforce this comparison.
+    // or expire a record. C2S 6 enforces this comparison at initial admission.
     rec.issuedAtMs = 1;
     expect(server.world.verifySessionToken(account.loginId, 0)).toBeNull();
     expect(server.world.verifySessionToken(account.loginId, (transmittedToken ^ 1) >>> 0)).toBeNull();
@@ -165,7 +167,7 @@ test("stale and partially stale 2P sessions cannot retarget newer token records"
   } finally { dual.close(); newer.close(); server.stop(); }
 });
 
-test("matching full handoff uses the selected channel; re-entry is still unresolved", async () => {
+test("matching full handoff uses the selected channel; a handoff-marked channel session may reselect", async () => {
   const server = testServer();
   const loginClient = new SimulatedBnbClient();
   const channelClient = new SimulatedBnbClient();
@@ -200,23 +202,67 @@ test("matching full handoff uses the selected channel; re-entry is still unresol
     channelClient.send(handoff);
     await channelClient.waitForOpcode(13);
     expect(server.world.sessionsByUid.get(uid)!.channelId).toBe(2);
-    // After returning to selection, the channel session did not receive S2C 4;
-    // it must not retarget a record owned by the old login connection. The
-    // redirect is still reported as successful, so this flow is unresolved.
+    // After returning to selection on the channel connection (S->C 75 ->
+    // C->S 9 -> S->C 76), the C->S 10 pick arrives without S->C 4: the record
+    // was issued to the login connection, but this connection proved the
+    // handoff token, so the channelSessionId mark lets it retarget. Without
+    // that mark (a stale login session) the redirect is still answered while
+    // records stay untouched — see the stale-reselect test below.
     channelClient.send(newC2SPacket(13));
     await channelClient.waitForOpcode(75);
     const reselect = newC2SPacket(10); reselect.writeU32(2);
     channelClient.send(reselect);
     const redirect = await channelClient.waitForOpcode(7);
     expect(redirect.readU8()).toBe(1);
-    redirect.readU8(); expect(redirect.readU32()).toBe(2);
-    expect(rec.targetChannelId).toBe(2);
-    expect(rec.token).toBe(key);
+    redirect.readU8(); expect(redirect.readU32()).toBe(2); // advertised ch_idx = target(3)-1
+    expect(rec.targetChannelId).toBe(3); // reselect applied via the handoff mark
+    expect(rec.channelSessionId).toBe(server.world.sessionsByUid.get(uid)!.sessionId);
+    expect(rec.token).toBe(key); // the key itself is never re-issued
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { loginClient.close(); channelClient.close(); server.stop(); }
 });
 
-test("full 2P routing requires both nickname/UID/key records and a shared channel, but does not authenticate", async () => {
+test("re-issuing a record drops the channel-session mark so stale reselects cannot retarget", () => {
+  const server = testServer();
+  try {
+    const account = server.db.registerNewAccount("stale-channel-reselect", "pw").account!;
+    const gateway = new PlayerSession(9200, "login", "203.0.113.9", 0, () => {}, () => {});
+    const key = server.world.issueSessionToken(account, 1, gateway.sessionId);
+
+    // A fresh channel connection proves the handoff token.
+    let disconnected = false;
+    const channel = new PlayerSession(9201, "channel", "203.0.113.9", 0, () => {}, () => { disconnected = true; });
+    const handoff = new PacketWriter(undefined, 0)
+      .writeU8(1).writeStr(account.nickname).writeU32(account.uid).writeU32(key)
+      .writeU8(0).writeU32(0).writeU32(0);
+    expect(handleAuthPacket(channel, 6, new PacketReader(handoff.toPayloadBytes(), 0), server.world)).toBe(true);
+    expect(disconnected).toBe(false);
+    expect(channel.accounts.map((acct) => acct.uid)).toEqual([account.uid]);
+    const rec = server.world.authTokensByLoginId.get(account.loginId)!;
+    expect(rec.channelSessionId).toBe(channel.sessionId);
+
+    // The marked channel session may reselect.
+    const pick1 = new PacketWriter(undefined, 0).writeU32(2);
+    expect(handleAuthPacket(channel, 10, new PacketReader(pick1.toPayloadBytes(), 0), server.world)).toBe(true);
+    expect(rec.targetChannelId).toBe(3);
+
+    // A later login re-issues the record: fresh object, no mark.
+    const gateway2 = new PlayerSession(9202, "login", "203.0.113.10", 0, () => {}, () => {});
+    server.world.issueSessionToken(account, 1, gateway2.sessionId);
+    const reissued = server.world.authTokensByLoginId.get(account.loginId)!;
+    expect(reissued).not.toBe(rec);
+    expect(reissued.channelSessionId).toBeNull();
+    expect(reissued.targetChannelId).toBe(1);
+
+    // The stale channel connection is answered but can no longer retarget.
+    const pick2 = new PacketWriter(undefined, 0).writeU32(2);
+    expect(handleAuthPacket(channel, 10, new PacketReader(pick2.toPayloadBytes(), 0), server.world)).toBe(true);
+    expect(reissued.targetChannelId).toBe(1);
+    expect(server.router.failedOpcodes.size).toBe(0);
+  } finally { server.stop(); }
+});
+
+test("full 2P routing requires both nickname/UID/key records, a shared channel, and valid issued keys", async () => {
   const server = testServer();
   const clients: SimulatedBnbClient[] = [];
   try {
@@ -232,25 +278,34 @@ test("full 2P routing requires both nickname/UID/key records and a shared channe
       handoff.writeU8(2).writeStr(a.nickname).writeU32(a.uid).writeU32(keyA)
         .writeStr(nicknameForB).writeU32(uidForB).writeU32(keyForB).writeU8(0).writeU32(0).writeU32(0);
       client.send(handoff);
-      await client.waitForOpcode(13);
-      return server.world.sessionsByUid.get(a.uid)!;
+      const admitted = await client.waitForOpcode(13, 600).then(() => true, () => false);
+      return { session: server.world.sessionsByUid.get(a.uid) ?? null, admitted };
     };
     const matched = await enter(keyB);
-    expect(matched.channelId).toBe(2);
-    expect(matched.accounts.map(acct => acct.uid)).toEqual([a.uid, b.uid]);
+    expect(matched.admitted).toBe(true);
+    expect(matched.session!.channelId).toBe(2);
+    expect(matched.session!.accounts.map(acct => acct.uid)).toEqual([a.uid, b.uid]);
     const recordB = server.world.authTokensByLoginId.get(b.loginId)!;
     recordB.targetChannelId = 3;
-    expect((await enter(keyB)).channelId).toBe(1); // no partial routing choice
+    expect((await enter(keyB)).session!.channelId).toBe(1); // no partial routing choice
     recordB.targetChannelId = 2;
+    // A wrong key for B denies the whole 2P handoff; the previously admitted
+    // session stays untouched.
+    const before = server.world.sessionsByUid.get(a.uid)!;
     const invalid = await enter((keyB ^ 1) >>> 0);
-    expect(invalid.channelId).toBe(1);
-    expect(invalid.accounts.map(acct => acct.uid)).toEqual([a.uid, b.uid]); // known authentication vulnerability
-    expect((await enter(keyB, a.uid)).channelId).toBe(1); // wrong UID
+    expect(invalid.admitted).toBe(false);
+    expect(server.world.sessionsByUid.get(a.uid)).toBe(before);
+    expect(before.channelId).toBe(1);
+    // Wrong UID slot: both issued keys still authenticate; only the routing
+    // hint refuses the mismatched record.
+    const wrongUid = await enter(keyB, a.uid);
+    expect(wrongUid.admitted).toBe(true);
+    expect(wrongUid.session!.channelId).toBe(1);
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { for (const client of clients) client.close(); server.stop(); }
 });
 
-test("legacy short handoff does not use a different account's routing hint when login and nickname collide", async () => {
+test("legacy short handoff denies the crossed login/nickname collision", async () => {
   const server = testServer();
   const client = new SimulatedBnbClient();
   try {
@@ -262,10 +317,11 @@ test("legacy short handoff does not use a different account's routing hint when 
     const handoff = newC2SPacket(6);
     handoff.writeU8(1).writeStr("collision").writeU32(key);
     client.send(handoff);
-    await client.waitForOpcode(13);
-    const session = server.world.sessionsByUid.get(victim.uid)!;
-    expect(session.accounts[0]?.uid).toBe(victim.uid);
-    expect(session.channelId).toBe(1); // token belongs to hintOwner, not victim; admission still succeeds
+    // The name resolves to the nickname owner (victim), whose login the hint
+    // owner's token does not authenticate: admission is denied outright.
+    await expect(client.waitForOpcode(13, 600)).rejects.toThrow("Timed out");
+    expect(server.world.sessionsByUid.has(victim.uid)).toBe(false);
+    expect(server.world.sessionsByUid.has(hintOwner.uid)).toBe(false);
   } finally { client.close(); server.stop(); }
 });
 
@@ -287,21 +343,20 @@ test("short handoff routing uses an exact, complete set of distinct account hint
       for (const [name, key] of items) packet.writeStr(name).writeU32(key);
       for (const byte of trailer) packet.writeU8(byte);
       client.send(packet);
-      await client.waitForOpcode(13);
-      return server.world.sessionsByUid.get(a.uid)!;
+      const admitted = await client.waitForOpcode(13, 600).then(() => true, () => false);
+      return { session: admitted ? server.world.sessionsByUid.get(a.uid)! : null, admitted };
     };
     const both: Array<[string, number]> = [[a.loginId, keyA], [b.loginId, keyB]];
-    expect((await enter(both)).channelId).toBe(2);
-    expect((await enter(both, 2, [0])).channelId).toBe(2); // 5D8A3F form
-    const invalidA = await enter([[a.loginId, (keyA ^ 1) >>> 0], [b.loginId, keyB]]);
-    expect(invalidA.channelId).toBe(1);
-    expect(invalidA.accounts.map(acct => acct.uid)).toEqual([a.uid, b.uid]); // still unsafe admission
-    expect((await enter([[a.loginId, keyA], [b.loginId, (keyB ^ 1) >>> 0]])).channelId).toBe(1);
+    expect((await enter(both)).session!.channelId).toBe(2);
+    expect((await enter(both, 2, [0])).session!.channelId).toBe(2); // 5D8A3F form
+    // A wrong token for either entry denies the whole handoff.
+    expect((await enter([[a.loginId, (keyA ^ 1) >>> 0], [b.loginId, keyB]])).admitted).toBe(false);
+    expect((await enter([[a.loginId, keyA], [b.loginId, (keyB ^ 1) >>> 0]])).admitted).toBe(false);
     recB.targetChannelId = 3;
-    expect((await enter(both)).channelId).toBe(1);
+    expect((await enter(both)).session!.channelId).toBe(1);
     recB.targetChannelId = 2;
-    expect((await enter(both, 3)).channelId).toBe(1); // invalid count is not a routing hint
-    expect((await enter(both, 2, [0, 0])).channelId).toBe(1); // unrecognized tail
+    expect((await enter(both, 3)).admitted).toBe(false); // count must be 1 or 2
+    expect((await enter(both, 2, [0, 0])).admitted).toBe(false); // unrecognized tail
     expect(recA.targetChannelId).toBe(2);
     expect(recB.targetChannelId).toBe(2);
     expect(server.router.failedOpcodes.size).toBe(0);
@@ -314,14 +369,15 @@ test("repeat C2S 6 cannot switch accounts or re-enter directly from the lobby", 
   try {
     const a = server.db.registerNewAccount("repeat-a", "pw").account!;
     const b = server.db.registerNewAccount("repeat-b", "pw").account!;
+    const keyA = server.world.issueSessionToken(a);
     await server.start();
     await client.connect("127.0.0.1", server.config.channelTcpPort);
-    const enter = (name: string) => newC2SPacket(6).writeU8(1).writeStr(name).writeU32(0);
+    const enter = (name: string, key = 0) => newC2SPacket(6).writeU8(1).writeStr(name).writeU32(key);
     const barrier = async () => {
       client.send(newC2SPacket(14).writeU32(123).writeU32(0));
       await client.waitForOpcode(18);
     };
-    client.send(enter(a.loginId));
+    client.send(enter(a.loginId, keyA)); // initial handoff carries the issued token
     await client.waitForOpcode(13);
     const session = server.world.sessionsByUid.get(a.uid)!;
     client.send(enter(b.loginId)); // unexpected re-entry directly from lobby
@@ -366,8 +422,9 @@ test("a stale channel session cannot reclaim a UID through same-connection re-en
   const newClient = new SimulatedBnbClient();
   try {
     const account = server.db.registerNewAccount("stale-reentry", "pw").account!;
+    const handoffKey = server.world.issueSessionToken(account);
     await server.start();
-    const packet = () => newC2SPacket(6).writeU8(1).writeStr(account.loginId).writeU32(0);
+    const packet = () => newC2SPacket(6).writeU8(1).writeStr(account.loginId).writeU32(handoffKey);
     await oldClient.connect("127.0.0.1", server.config.channelTcpPort);
     oldClient.send(packet()); await oldClient.waitForOpcode(13);
     const oldSession = server.world.sessionsByUid.get(account.uid)!;
@@ -403,15 +460,17 @@ test("same-connection 2P re-entry must preserve both ordered accounts", async ()
     const a = server.db.registerNewAccount("repeat-dual-a", "pw").account!;
     const b = server.db.registerNewAccount("repeat-dual-b", "pw").account!;
     const c = server.db.registerNewAccount("repeat-dual-c", "pw").account!;
+    const keyA = server.world.issueSessionToken(a);
+    const keyB = server.world.issueSessionToken(b);
     await server.start();
     await client.connect("127.0.0.1", server.config.channelTcpPort);
-    const enter = (ids: string[]) => {
+    const enter = (ids: string[], keys: number[] = ids.map(() => 0)) => {
       const p = newC2SPacket(6).writeU8(ids.length);
-      for (const id of ids) p.writeStr(id).writeU32(0);
+      ids.forEach((id, i) => p.writeStr(id).writeU32(keys[i]!));
       return p;
     };
     const barrier = async () => { client.send(newC2SPacket(14).writeU32(1).writeU32(0)); await client.waitForOpcode(18); };
-    client.send(enter([a.loginId, b.loginId])); await client.waitForOpcode(13);
+    client.send(enter([a.loginId, b.loginId], [keyA, keyB])); await client.waitForOpcode(13); // initial: issued tokens
     const session = server.world.sessionsByUid.get(a.uid)!;
     client.send(newC2SPacket(13)); await client.waitForOpcode(75);
     for (const ids of [[a.loginId], [b.loginId, a.loginId], [a.loginId, c.loginId], [a.loginId, a.loginId]]) {
@@ -434,9 +493,10 @@ test("C2S 6 from a room does not reset the room or replace its occupant", async 
   try {
     const a = server.db.registerNewAccount("room-reentry-a", "pw").account!;
     const b = server.db.registerNewAccount("room-reentry-b", "pw").account!;
+    const keyA = server.world.issueSessionToken(a);
     await server.start();
     await client.connect("127.0.0.1", server.config.channelTcpPort);
-    client.send(newC2SPacket(6).writeU8(1).writeStr(a.loginId).writeU32(0));
+    client.send(newC2SPacket(6).writeU8(1).writeStr(a.loginId).writeU32(keyA)); // initial handoff with token
     await client.waitForOpcode(13);
     const session = server.world.sessionsByUid.get(a.uid)!;
     const create = newC2SPacket(75).writeStr("room").writeStr("").writeU8(0).writeU8(8);
@@ -460,7 +520,7 @@ test("C2S 6 from a room does not reset the room or replace its occupant", async 
   } finally { client.close(); server.stop(); }
 });
 
-test("strict PE CRC still permits a short handoff without any CRC fields", async () => {
+test("strict PE CRC still denies a tokenless short handoff without any CRC fields", async () => {
   const server = new BnbTwV22Server({
     bindHost: "127.0.0.1", publicIp: "127.0.0.1", gatewayTcpPort: 0, gatewayUdpPort: 0,
     channelTcpPort: 0, channelUdpPort: 0, guildTcpPort: 0, adminHttpPort: -1,
@@ -470,11 +530,12 @@ test("strict PE CRC still permits a short handoff without any CRC fields", async
   try {
     await server.start();
     await client.connect("127.0.0.1", server.config.channelTcpPort);
+    // The short form still carries no CRC fields (strictPeCrc never sees
+    // them), but tokenless admission is denied before anything else.
     client.send(newC2SPacket(6).writeU8(1).writeStr("short-no-crc").writeU32(0));
-    await client.waitForOpcode(13);
-    const account = server.db.getAccountByLoginId("short-no-crc")!;
-    expect(account).not.toBeNull();
-    expect(server.world.sessionsByUid.get(account.uid)?.accounts[0]?.uid).toBe(account.uid);
+    await expect(client.waitForOpcode(13, 600)).rejects.toThrow("Timed out");
+    expect(server.db.getAccountByLoginId("short-no-crc")).toBeNull();
+    expect(server.world.sessionsByUid.size).toBe(0);
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { client.close(); server.stop(); }
 });
@@ -540,18 +601,21 @@ test("2P auto-created accounts and starter items roll back on later failure or d
   } finally { server.stop(); }
 });
 
-test("unexpected errors during automatic creation roll back account and item writes", () => {
+test("tokenless initial handoffs never reach account or item creation", () => {
   const server = new BnbTwV22Server({ sqlitePath: ":memory:", autoRegister: true, adminHttpPort: -1 });
   const session = new PlayerSession(999, "channel", "127.0.0.1", 0, () => {}, () => {});
   const originalGrant = server.db.grantUserItem.bind(server.db);
   let calls = 0;
   const spy = spyOn(server.db, "grantUserItem").mockImplementation((...args) => {
-    if (++calls === 3) throw new Error("injected starter item failure");
+    calls++;
     return originalGrant(...args);
   });
   try {
     const packet = new PacketWriter(undefined, 0).writeU8(2).writeStr("atomic-error-a").writeU32(0).writeStr("atomic-error-b").writeU32(0);
-    expect(() => handleAuthPacket(session, 6, new PacketReader(packet.toPayloadBytes(), 0), server.world)).toThrow("injected starter item failure");
+    expect(handleAuthPacket(session, 6, new PacketReader(packet.toPayloadBytes(), 0), server.world)).toBe(true);
+    // Denial happens before any lookup/creation path: the starter-item
+    // grant (and any injected failure in it) is never reached.
+    expect(calls).toBe(0);
     expect(server.db.getAccountByLoginId("atomic-error-a")).toBeNull();
     expect(server.db.getAccountByLoginId("atomic-error-b")).toBeNull();
     expect(server.db.db.query("SELECT COUNT(*) AS n FROM user_items").get()).toEqual({ n: 0 });
@@ -561,7 +625,7 @@ test("unexpected errors during automatic creation roll back account and item wri
 });
 
 
-test("two new legacy handoff accounts and starter items commit together, without authentication", async () => {
+test("tokenless legacy handoff no longer creates accounts", async () => {
   const server = new BnbTwV22Server({
     bindHost: "127.0.0.1", publicIp: "127.0.0.1", gatewayTcpPort: 0, gatewayUdpPort: 0,
     channelTcpPort: 0, channelUdpPort: 0, guildTcpPort: 0, adminHttpPort: -1,
@@ -572,15 +636,11 @@ test("two new legacy handoff accounts and starter items commit together, without
     await server.start();
     await client.connect("127.0.0.1", server.config.channelTcpPort);
     client.send(newC2SPacket(6).writeU8(2).writeStr("atomic-new-a").writeU32(0).writeStr("atomic-new-b").writeU32(0));
-    await client.waitForOpcode(13);
-    const a = server.db.getAccountByLoginId("atomic-new-a")!;
-    const b = server.db.getAccountByLoginId("atomic-new-b")!;
-    expect(a).not.toBeNull(); expect(b).not.toBeNull();
-    expect(server.db.getUserItems(a.uid)).toHaveLength(2);
-    expect(server.db.getUserItems(b.uid)).toHaveLength(2);
-    const session = server.world.sessionsByUid.get(a.uid)!;
-    expect(session.accounts.map(acct => acct.uid)).toEqual([a.uid, b.uid]);
-    expect(server.world.sessionsByUid.get(b.uid)).toBe(session);
+    await expect(client.waitForOpcode(13, 600)).rejects.toThrow("Timed out");
+    expect(server.db.getAccountByLoginId("atomic-new-a")).toBeNull();
+    expect(server.db.getAccountByLoginId("atomic-new-b")).toBeNull();
+    expect(server.db.db.query("SELECT COUNT(*) AS n FROM user_items").get()).toEqual({ n: 0 });
+    expect(server.world.sessionsByUid.size).toBe(0);
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { client.close(); server.stop(); }
 });
@@ -614,10 +674,11 @@ test("an active ban prevents same-connection select-to-lobby re-entry", async ()
   const client = new SimulatedBnbClient();
   try {
     const account = server.db.registerNewAccount("banned-reentry", "pw").account!;
+    const handoffKey = server.world.issueSessionToken(account);
     await server.start();
     await client.connect("127.0.0.1", server.config.channelTcpPort);
-    const handoff = () => newC2SPacket(6).writeU8(1).writeStr(account.loginId).writeU32(0);
-    client.send(handoff()); await client.waitForOpcode(13);
+    const handoff = (key = 0) => newC2SPacket(6).writeU8(1).writeStr(account.loginId).writeU32(key);
+    client.send(handoff(handoffKey)); await client.waitForOpcode(13); // initial handoff with token
     const session = server.world.sessionsByUid.get(account.uid)!;
     client.send(newC2SPacket(13)); await client.waitForOpcode(75);
     const selectStage = session.stageId;
@@ -630,4 +691,63 @@ test("an active ban prevents same-connection select-to-lobby re-entry", async ()
     expect(server.world.sessionsByUid.get(account.uid)).toBe(session);
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { client.close(); server.stop(); }
+});
+
+test("short handoff uid claim admits only same-IP departure continuity", async () => {
+  const server = testServer();
+  const clients: SimulatedBnbClient[] = [];
+  try {
+    const account = server.db.registerNewAccount("uid-claim", "pw").account!;
+    const handoffKey = server.world.issueSessionToken(account, 2);
+    await server.start();
+
+    // Establish a channel session with the account, then close it so a
+    // same-IP departure record exists (the real-client short-form reselect).
+    const first = new SimulatedBnbClient(); clients.push(first);
+    await first.connect("127.0.0.1", server.config.channelTcpPort);
+    first.send(newC2SPacket(6).writeU8(1).writeStr(account.loginId).writeU32(handoffKey));
+    await first.waitForOpcode(13);
+    expect(server.world.sessionsByUid.get(account.uid)).toBeDefined();
+    first.close();
+    await Bun.sleep(60);
+    expect(server.world.sessionsByUid.has(account.uid)).toBe(false);
+    expect(server.world.uidHandoffDepartures.get(account.uid)?.ip).toBe("127.0.0.1");
+
+    // 1) uid claim (value = public uid, no key) from the same IP inside the
+    //    grace window is admitted and routed by the account's record (target 2).
+    const reselect = new SimulatedBnbClient(); clients.push(reselect);
+    await reselect.connect("127.0.0.1", server.config.channelTcpPort);
+    reselect.send(newC2SPacket(6).writeU8(1).writeStr(account.loginId).writeU32(account.uid));
+    await reselect.waitForOpcode(13);
+    const admitted = server.world.sessionsByUid.get(account.uid)!;
+    expect(admitted.accounts.map((a) => a.uid)).toEqual([account.uid]);
+    expect(admitted.channelId).toBe(2);
+    reselect.close();
+    await Bun.sleep(60);
+
+    // 2) a fresh uid claim with no departure record (takeover shape) denies.
+    server.world.uidHandoffDepartures.delete(account.uid);
+    const fresh = new SimulatedBnbClient(); clients.push(fresh);
+    await fresh.connect("127.0.0.1", server.config.channelTcpPort);
+    fresh.send(newC2SPacket(6).writeU8(1).writeStr(account.loginId).writeU32(account.uid));
+    await expect(fresh.waitForOpcode(13, 400)).rejects.toThrow("Timed out");
+    expect(server.world.sessionsByUid.has(account.uid)).toBe(false);
+
+    // 3) a departure recorded for another address denies the same claim.
+    server.world.uidHandoffDepartures.set(account.uid, { ip: "203.0.113.7", atMs: Date.now() });
+    const crossIp = new SimulatedBnbClient(); clients.push(crossIp);
+    await crossIp.connect("127.0.0.1", server.config.channelTcpPort);
+    crossIp.send(newC2SPacket(6).writeU8(1).writeStr(account.loginId).writeU32(account.uid));
+    await expect(crossIp.waitForOpcode(13, 400)).rejects.toThrow("Timed out");
+    expect(server.world.sessionsByUid.has(account.uid)).toBe(false);
+
+    // 4) an expired departure (past the 60s grace window) denies.
+    server.world.uidHandoffDepartures.set(account.uid, { ip: "127.0.0.1", atMs: Date.now() - 61_000 });
+    const stale = new SimulatedBnbClient(); clients.push(stale);
+    await stale.connect("127.0.0.1", server.config.channelTcpPort);
+    stale.send(newC2SPacket(6).writeU8(1).writeStr(account.loginId).writeU32(account.uid));
+    await expect(stale.waitForOpcode(13, 400)).rejects.toThrow("Timed out");
+    expect(server.world.sessionsByUid.has(account.uid)).toBe(false);
+    expect(server.router.failedOpcodes.size).toBe(0);
+  } finally { for (const c of clients) c.close(); server.stop(); }
 });

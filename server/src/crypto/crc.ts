@@ -1,7 +1,7 @@
 /**
  * Exact binary implementations of CA.exe checksum algorithms:
- *  - CCRC32 (0x006967D0): Reflected IEEE 802.3 CRC-32? NO — MSB-first non-reflected polynomial 0x04C11DB7!
- *  - CCRC8  (0x00696AC0): MSB-first CRC-8 polynomial 0x07
+ *  - CCRC32 (0x00668E80): Reflected IEEE 802.3 CRC-32? NO — MSB-first non-reflected polynomial 0x04C11DB7!
+ *  - CCRC8  (0x00668F90): MSB-first CRC-8 polynomial 0x07
  *  - Adler32Zero (0x00658610): Modified Adler-32 starting with s1=0, s2=0 when adler=0 is passed!
  */
 
@@ -30,7 +30,7 @@ const CRC8_TABLE = (() => {
 })();
 
 /**
- * CCRC32::GetCRC (0x006967D0)
+ * CCRC32 GetCRC (sub_668E80, 0x00668E80)
  * Default initial state in CA.exe is 0 (for Pack v1.5 .idd verification and Degree 1) or custom seed.
  */
 export function crc32BnB(data: Uint8Array, seed = 0): number {
@@ -43,7 +43,7 @@ export function crc32BnB(data: Uint8Array, seed = 0): number {
 }
 
 /**
- * CCRC8::GetCRC (0x00696AC0)
+ * CCRC8 GetCRC (sub_668F90, 0x00668F90)
  * Used in Degree 2/3 packet trailers and UDP echo headers.
  */
 export function crc8BnB(data: Uint8Array, seed = 0): number {

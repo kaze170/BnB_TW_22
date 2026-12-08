@@ -100,7 +100,13 @@ export function matchCatalogSubcommands(
 export const ServerExchangeAction = {
   RESET: 0,
   CANCEL_LOCK: 1,
-  CONFIRM: 2,
+  // CA control 3554 ("Button Confirm") wears the `Ex_BtCancel` skin in state 3/4
+  // (sub_558918 case3/case4) and the Exchange-dialog backout/60s timeout also
+  // send 2 (sub_558278 else-branch) — 2 is CANCEL, never a trade confirm.
+  CANCEL: 2,
+  // CA control 3554 in state 2 (`Ex_BtConfirm`, lucci >= 10000 gate).
   SUBMIT_OFFER: 3,
+  // CA control 3553 "Button Exchange" -> CExchangeDlg modal result 3.
+  FINAL_CONFIRM: 5,
   ERROR_NOTICE: 255,
 } as const;

@@ -1,6 +1,7 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { PacketReader, PacketWriter } from "../src/crypto/packet-io.ts";
-import { PacketRouter } from "../src/handlers/packet-router.ts";
+import { PacketRouter, SHOP_FAMILY_OPCODES } from "../src/handlers/packet-router.ts";
 import { StageId } from "../src/models/types.ts";
 import type { PlayerSession, WorldState } from "../src/models/world-state.ts";
 
@@ -304,5 +305,48 @@ describe("C->S 117 stage-dependent routing and monster damage validation", () =>
     f.router.dispatch(f.session, 115, hit(), f.world);
     expect(f.applyMonsterDamage).not.toHaveBeenCalled();
     expect([...f.router.failedOpcodes]).toEqual([]);
+  });
+});
+
+describe("role-scoped dispatch (router gate)", () => {
+  test("SHOP_FAMILY_OPCODES stays in sync with shop-social-handler cases", () => {
+    const src = readFileSync(new URL("../src/handlers/shop-social-handler.ts", import.meta.url), "utf8");
+    const cases = new Set<number>();
+    for (const m of src.matchAll(/\bcase (\d+):/g)) cases.add(Number(m[1]));
+    expect([...SHOP_FAMILY_OPCODES].sort((a, b) => a - b)).toEqual([...cases].sort((a, b) => a - b));
+  });
+
+  test("after auth declines, login and shop roles are refused before stage handlers", () => {
+    const router = new PacketRouter();
+    const world = {} as WorldState;
+    const base = {
+      sessionId: 1,
+      remoteIp: "127.0.0.1",
+      channelId: 1,
+      roomNo: 0,
+      stageId: StageId.SelectServer,
+      primaryAccount: { uid: 1, nickname: "Gate" },
+    };
+    const login = { ...base, role: "login" } as unknown as PlayerSession;
+    const shop = { ...base, role: "shop" } as unknown as PlayerSession;
+    const reader = () => new PacketReader(new Uint8Array());
+
+    // C->S 75 (create room) is a room-family packet: the gate must refuse
+    // it on login/shop sockets before any stage handler could run.
+    router.dispatch(login, 75, reader(), world);
+    router.dispatch(shop, 75, reader(), world);
+    expect(router.unhandledOpcodes.get(75)).toBe(2);
+
+    // Chat (20/21) stays reachable on the login socket (authenticated
+    // pre-lobby clients receive replies such as disabled-GM notices).
+    const chatWorld = { getLobbySessions: () => [] } as unknown as WorldState;
+    router.dispatch(login, 21, reader(), chatWorld);
+    expect(router.unhandledOpcodes.get(21)).toBeUndefined();
+    expect(router.failedOpcodes.size).toBe(0);
+
+    // Channel sockets are unrestricted by the gate — proven suite-wide by
+    // every room/game e2e case (they all run on channel-role sessions);
+    // the gate itself must not have marked anything for them either.
+    expect([...router.unhandledOpcodes.keys()]).toEqual([75]);
   });
 });

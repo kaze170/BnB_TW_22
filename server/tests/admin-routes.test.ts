@@ -3,6 +3,7 @@ import { handleAdminRequest } from "../src/admin/admin-handler.ts";
 import { ADMIN_CORS_HEADERS, type AdminContext } from "../src/admin/context.ts";
 import { handleProtocolRequest } from "../src/admin/protocol-routes.ts";
 import { handleRoomControl } from "../src/admin/room-control.ts";
+import { BnbTwV22Server } from "../src/server.ts";
 import { PacketReader, type PacketWriter } from "../src/crypto/packet-io.ts";
 import { opcodeCatalog } from "../src/protocol/catalog.ts";
 
@@ -73,4 +74,28 @@ describe("extracted admin routes", () => {
     const invalid = await handleRoomControl(request("/api/room-control", { method: "POST", body: "{" }), server, ADMIN_CORS_HEADERS);
     expect(invalid.status).toBe(400);
   });
+});
+
+test("lockouts endpoint reports tracked and locked sources for all three tables", async () => {
+  const server = new BnbTwV22Server({
+    bindHost: "127.0.0.1", publicIp: "127.0.0.1", gatewayTcpPort: 0, gatewayUdpPort: 0,
+    channelTcpPort: 0, channelUdpPort: 0, guildTcpPort: 0, adminHttpPort: -1,
+    sqlitePath: ":memory:", autoRegister: false,
+  });
+  // Never started: the world (and its lockout tables) exist from the ctor.
+  for (let i = 0; i < 10; i++) server.world.recordLoginAuthFailure("203.0.113.9");
+  server.world.recordRegisterAttempt("203.0.113.10");
+  server.world.recordHandoffAuthFailure("198.51.100.7");
+  const ctx = { world: server.world } as unknown as AdminContext;
+  const res = await handleAdminRequest(request("/api/lockouts"), ctx, () => 0);
+  expect(res.status).toBe(200);
+  expect(res.headers.get("access-control-allow-origin")).toBe("*");
+  const body = await res.json() as any;
+  expect(body.ok).toBe(true);
+  expect(body.lockouts.login.tracked).toBe(1);
+  expect(body.lockouts.login.lockedIps).toEqual(["203.0.113.9"]);
+  expect(body.lockouts.register.tracked).toBe(1);
+  expect(body.lockouts.register.lockedIps).toEqual([]); // 1 attempt < limit 10
+  expect(body.lockouts.handoff.tracked).toBe(1);
+  expect(body.lockouts.handoff.lockedIps).toEqual([]); // 1 failure < limit 10
 });

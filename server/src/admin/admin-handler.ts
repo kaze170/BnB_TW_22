@@ -148,6 +148,19 @@ export async function handleAdminRequest(
     );
   }
 
+  // Ops observability for the in-process lockout tables (login failures,
+  // register attempts, handoff failures): tracked counts + currently
+  // locked source addresses. Same exposure posture as the rest of the
+  // admin surface — disabled unless `BNB_ADMIN_PORT` is configured.
+  if (url.pathname === "/api/lockouts") {
+    return new Response(
+      JSON.stringify({ ok: true, lockouts: server.world.lockoutSnapshot() }),
+      {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      },
+    );
+  }
+
   if (url.pathname === "/api/coupons") {
     if (req.method === "GET") {
       return Response.json(

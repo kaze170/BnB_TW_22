@@ -1,5 +1,5 @@
 import { ipv4ToHostLongBE } from "../config.ts";
-import { classifyUdpDatagram, DEFAULT_UDP_DATAGRAM_MODE, validateUdpDatagramMode, type UdpDatagramMode } from "./udp-framing.ts";
+import { classifyUdpDatagram, DEFAULT_UDP_DATAGRAM_MODE, encodeMtUdpFrame, splitMtUdpRelayRoute, validateUdpDatagramMode, type UdpDatagramMode } from "./udp-framing.ts";
 
 export interface UdpPeerEndpoint {
   uid: number;
@@ -35,6 +35,7 @@ export class MtUdpRelayServer {
   private getRoomPeerUids: (uid: number) => number[];
   private onMovementSync?: (upd: UdpMovementUpdate) => void;
   private resolveSenderUid?: (remoteAddr: string, senderSlot: number) => number;
+  private claimUidAllowed?: (uid: number, remoteAddr: string) => boolean;
 
   constructor(
     name: string,
@@ -43,6 +44,7 @@ export class MtUdpRelayServer {
     onMovementSync?: (upd: UdpMovementUpdate) => void,
     resolveSenderUid?: (remoteAddr: string, senderSlot: number) => number,
     options: { datagramMode?: UdpDatagramMode } = {},
+    claimUidAllowed?: (uid: number, remoteAddr: string) => boolean,
   ) {
     this.name = name;
     this.port = port;
@@ -50,6 +52,17 @@ export class MtUdpRelayServer {
     this.getRoomPeerUids = getRoomPeerUids;
     this.onMovementSync = onMovementSync;
     this.resolveSenderUid = resolveSenderUid;
+    this.claimUidAllowed = claimUidAllowed;
+  }
+
+  /**
+   * Endpoint claims (`legacy-bind` probe, legacy relay source UIDs, raw
+   * bind/relay, address+slot guesses) are fail-closed: without a claim
+   * policy no datagram may speak as a UID. Production always passes
+   * `world.canClaimUdpUid` (same address as the live TCP session).
+   */
+  private canClaimUid(uid: number, remoteAddr: string): boolean {
+    return this.claimUidAllowed?.(uid, remoteAddr) ?? false;
   }
 
   public async start(hostname = "0.0.0.0"): Promise<void> {
@@ -195,11 +208,35 @@ export class MtUdpRelayServer {
         return;
       }
 
+      // Case 1A: reviewed client relay branch (`CUDPPeer::sub_5EC374`
+      // `0x005EC374`) — the uid route pair sits INSIDE the payload. Mirror
+      // `legacy-relay`: claim-gate the source, then forward the payload as a
+      // plain re-encoded frame; receivers never see the pair.
+      const route = splitMtUdpRelayRoute(mtInner);
+      if (route) {
+        const { sourceUid, destinationUid, payload } = route;
+        if (!this.canClaimUid(sourceUid, remoteAddr)) return;
+        this.registerPeerEndpoint(sourceUid, remoteAddr, remotePort);
+        const srcEp = this.peersByUid.get(sourceUid);
+        this.parseCGameStageUdpMovement(sourceUid, srcEp?.roomKey ?? null, payload);
+        const forwarded = Buffer.from(encodeMtUdpFrame(payload, "client"));
+        if (destinationUid > 0) {
+          const dstEp = this.peersByUid.get(destinationUid);
+          if (dstEp && dstEp.port > 0 && dstEp.address) {
+            sock.send(forwarded, dstEp.port, dstEp.address);
+            this.totalPacketsOut++;
+          }
+        } else {
+          this.sendToRoomPeers(sock, sourceUid, forwarded);
+        }
+        return;
+      }
+
       // Case 1B: CUDPPeerManBase P2P / Room Relay frame (`0x005EC943`)
       let senderUid = this.uidByAddrKey.get(addrKey) ?? 0;
       if (senderUid === 0 && mtInner.length >= 4 && mtInner[0] === 0x01 && this.resolveSenderUid) {
         const guessedUid = this.resolveSenderUid(remoteAddr, mtInner[1]! & 0x07);
-        if (guessedUid > 0) {
+        if (guessedUid > 0 && this.canClaimUid(guessedUid, remoteAddr)) {
           this.registerPeerEndpoint(guessedUid, remoteAddr, remotePort);
           senderUid = guessedUid;
         }
@@ -218,27 +255,33 @@ export class MtUdpRelayServer {
       // Unlike this legacy header-before-frame format, the reviewed client
       // 0x005EC374 puts its 8-byte header inside the MTUDP payload.
       const { sourceUid, destinationUid, inner } = packet;
-      if (sourceUid > 0) {
-        this.registerPeerEndpoint(sourceUid, remoteAddr, remotePort);
-        const srcEp = this.peersByUid.get(sourceUid);
-        this.parseCGameStageUdpMovement(sourceUid, srcEp?.roomKey ?? null, inner);
-      }
+      // A datagram may only speak as a UID whose live TCP session comes from
+      // this address. Spoofed sources are dropped whole: no registration, no
+      // movement, and no forwarding to the claimed destination.
+      if (sourceUid <= 0 || !this.canClaimUid(sourceUid, remoteAddr)) return;
+      this.registerPeerEndpoint(sourceUid, remoteAddr, remotePort);
+      const srcEp = this.peersByUid.get(sourceUid);
+      this.parseCGameStageUdpMovement(sourceUid, srcEp?.roomKey ?? null, inner);
       if (destinationUid > 0) {
         const dstEp = this.peersByUid.get(destinationUid);
         if (dstEp && dstEp.port > 0 && dstEp.address) {
           sock.send(buf.subarray(8), dstEp.port, dstEp.address);
           this.totalPacketsOut++;
         }
-      } else if (sourceUid > 0) {
+      } else {
         this.sendToRoomPeers(sock, sourceUid, buf.subarray(8));
       }
       return;
     }
 
     if (packet.kind === "legacy-bind") {
-      // Legacy raw probe [u8(2), u32_LE uid, ...]; UID is not authenticated.
+      // Legacy raw probe [u8(2), u32_LE uid, ...]. The reply (public-endpoint
+      // discovery) is echoed for any uid, but the endpoint registration is
+      // claim-gated so another host cannot hijack a UID's P2P route.
       const { uid } = packet;
-      if (uid > 0) this.registerPeerEndpoint(uid, remoteAddr, remotePort);
+      if (uid > 0 && this.canClaimUid(uid, remoteAddr)) {
+        this.registerPeerEndpoint(uid, remoteAddr, remotePort);
+      }
       const reply = Buffer.allocUnsafe(11);
       reply[0] = 2;
       reply.writeUInt32LE(uid, 1);
@@ -249,8 +292,9 @@ export class MtUdpRelayServer {
       return;
     }
 
-    // Legacy raw relay [u8(5), u32_LE senderUid, ...payload].
-    if (packet.uid > 0) {
+    // Legacy raw relay [u8(5), u32_LE senderUid, ...payload]; claim-gated
+    // exactly like the legacy relay header above.
+    if (packet.uid > 0 && this.canClaimUid(packet.uid, remoteAddr)) {
       this.registerPeerEndpoint(packet.uid, remoteAddr, remotePort);
       this.sendToRoomPeers(sock, packet.uid, buf);
     }

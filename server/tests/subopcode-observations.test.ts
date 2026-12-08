@@ -14,9 +14,9 @@ function payload(write: (p: PacketWriter) => void): PacketReader {
 }
 
 describe("observed subopcode behavior (not a client compatibility guarantee)", () => {
-  test("C2S 100 action 5 is recognized but does not run a trade action", () => {
+  test("C2S 100 action 5 is FINAL_CONFIRM: without a partner it answers ExResetOnError(13) and never executes a trade", () => {
     const sendPacket = mock((_packet: PacketWriter) => {});
-    const exchangeState = { offers: new Map(), confirmedSlots: new Set(), unlockedSlots: new Set() };
+    const exchangeState = { offers: new Map(), confirmedSlots: new Set(), submittedSlots: new Set(), unlockedSlots: new Set() };
     const room = {
       isExchange: true,
       exchangeState,
@@ -27,7 +27,11 @@ describe("observed subopcode behavior (not a client compatibility guarantee)", (
     expect(handleRoomPacket(session, 100, payload(p => p.writeU8(5)), world)).toBe(true);
     expect(exchangeState.offers.size).toBe(0);
     expect(exchangeState.confirmedSlots.size).toBe(0);
-    expect(sendPacket).not.toHaveBeenCalled();
+    // Partner-existence guard fires before any confirm is recorded.
+    expect(sendPacket).toHaveBeenCalledTimes(1);
+    const err = new PacketReader((sendPacket.mock.calls[0]![0] as PacketWriter).toPayloadBytes(), 3);
+    expect(err.readU16()).toBe(127);
+    expect(err.readU8()).toBe(13); // "ExResetOnError"
   });
 
   test("S2C 107 builder uses a stage-dependent suffix, but C2S 90 emits only one byte", () => {
@@ -85,7 +89,7 @@ describe("observed subopcode behavior (not a client compatibility guarantee)", (
     expect(stage.remaining).toBe(0);
   });
 
-  test("C2S 114 client-shaped byte pairs do not match this server's u32-pair parser", () => {
+  test("C2S 114 parses the client's [u8 colX, u8 rowY] pairs per sub_50EA21", () => {
     for (const count of [0, 1, 4]) {
       const match = { finished: false, monsters: new Map(), players: new Map() };
       const room = { slots: [{ sessionId: 1, slotIdx: 2 }], match };
@@ -98,17 +102,15 @@ describe("observed subopcode behavior (not a client compatibility guarantee)", (
       for (let n = 0; n < count * 2; n++) writer.writeU8(n + 1);
       const reader = new PacketReader(writer.toPayloadBytes(), 3);
       expect(handleGamePacket(session, 114, reader, world)).toBe(true);
-      const snapshot = (match as typeof match & { lastStageSyncSnapshot: { p1: number; p2: number; objects: Array<{id: number; state: number}> } }).lastStageSyncSnapshot;
+      const snapshot = (match as typeof match & { lastStageSyncSnapshot: { p1: number; p2: number; objects: Array<{colX: number; rowY: number}> } }).lastStageSyncSnapshot;
       expect([snapshot.p1, snapshot.p2]).toEqual([10, 20]);
-      if (count < 4) {
-        expect(snapshot.objects).toEqual([]);
-        expect(reader.remaining).toBe(count * 2);
-      } else {
-        // Four client pairs are consumed as one server object, with u32
-        // decryption applied to bytes that were individually u8-encrypted.
-        expect(snapshot.objects).toEqual([{ id: 0xcd920acb, state: 0xc9960ec7 }]);
-        expect(reader.remaining).toBe(0);
-      }
+      // Each client pair `[u8 colX, u8 rowY]` (bytes n+1, n+2) parses 1:1 —
+      // the previous u32-pair parser left short payloads unread and glued four
+      // pairs into one garbage object (u32 decrypt over u8-encrypted bytes).
+      const expected = Array.from({ length: count }, (_, i) => ({ colX: 2 * i + 1, rowY: 2 * i + 2 }));
+      expect(snapshot.objects).toEqual(expected);
+      expect(reader.remaining).toBe(0);
+      expect(broadcastRoom).toHaveBeenCalled();
       expect(settleMatch).not.toHaveBeenCalled();
       expect(broadcastRoom).toHaveBeenCalledTimes(1);
     }
@@ -136,7 +138,7 @@ describe("observed subopcode behavior (not a client compatibility guarantee)", (
     }
   });
 
-  test("C2S 153 rejects truncated payloads, but a complete payload still settles without authority checks", () => {
+  test("C2S 153 rejects truncated payloads and a complete payload is a parse-only ACK that never settles", () => {
     for (const size of [0, 1, 2, 3]) {
       const match = { finished: false, players: new Map([[2, { team: 3, slotIdx: 2 }]]) };
       const room = { gameMode: 0, inGame: true, slots: [{ sessionId: 1, slotIdx: 1, isHost: false }], match };
@@ -148,10 +150,11 @@ describe("observed subopcode behavior (not a client compatibility guarantee)", (
       router.dispatch(session, 153, reader, world);
       expect(router.failedOpcodes.size).toBe(0);
       expect(router.unhandledOpcodes.size).toBe(0);
-      expect(settleMatch).toHaveBeenCalledTimes(size === 3 ? 1 : 0);
-      expect(match.finished).toBe(size === 3);
-      if (size === 3) expect(settleMatch.mock.calls[0]).toEqual([room, 3]);
-      else expect(reader.remaining).toBe(size);
+      // Settlement is server-authoritative: even the full three-byte form
+      // only parses — a seated player can never force-end a running match.
+      expect(settleMatch).not.toHaveBeenCalled();
+      expect(match.finished).toBe(false);
+      expect(reader.remaining).toBe(size < 3 ? size : 0);
     }
   });
 
@@ -180,7 +183,9 @@ describe("observed subopcode behavior (not a client compatibility guarantee)", (
       expect(status.remaining).toBe(0);
       const movement = new PacketReader(broadcastRoom.mock.calls[1]![1].toPayloadBytes(), 3);
       expect(movement.readU16()).toBe(139);
-      expect(movement.readU8()).toBe(tail === 300 ? 0xc3 : 0x03);
+      // mode 0 (plain land) for every tail: the tail is a timing value, not a
+      // style (`sub_4EC6AE` reads the high nibble as the land/slide mode).
+      expect(movement.readU8()).toBe(0x03);
       expect(movement.readU16()).toBe(42);
       expect(movement.readU8()).toBe(6);
       expect(movement.readU8()).toBe(7);

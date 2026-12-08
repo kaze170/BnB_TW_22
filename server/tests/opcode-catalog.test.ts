@@ -42,6 +42,118 @@ describe("traceable opcode catalog", () => {
     expect(catalog.s2c).toHaveLength(245);
   });
 
+  test("spec header, TOC, and chapter table row counts stay in sync with the catalog", () => {
+    const specLines = readFileSync(resolve(root, "BNB_TW_V22_SERVER_SPEC.md"), "utf8").split("\n");
+    // Chapter 6 index rows (numeric opcodes + dynamic-parameter rows) between "### 6.1" and "### 6.2".
+    const ch6Start = specLines.findIndex(l => l.startsWith("### 6.1"));
+    const ch6End = specLines.findIndex((l, i) => i > ch6Start && l.startsWith("### 6.2"));
+    expect(ch6Start).toBeGreaterThanOrEqual(0);
+    expect(ch6End).toBeGreaterThan(ch6Start);
+    const ch6Rows = specLines.slice(ch6Start, ch6End).filter(l => /^\| `/.test(l));
+    // Chapter 7 index rows after "### 7.1" up to the next chapter.
+    const ch7Start = specLines.findIndex(l => l.startsWith("### 7.1"));
+    const ch7End = specLines.findIndex((l, i) => i > ch7Start && l.startsWith("## "));
+    expect(ch7Start).toBeGreaterThanOrEqual(0);
+    expect(ch7End).toBeGreaterThan(ch7Start);
+    const ch7Rows = specLines.slice(ch7Start, ch7End).filter(l => /^\| `\d/.test(l));
+
+    expect(ch6Rows).toHaveLength(186);
+    expect(ch7Rows).toHaveLength(242);
+
+    // TOC and chapter headings quote the row counts of their own tables.
+    const toc6 = specLines.find(l => l.startsWith("6. [第六章"))!;
+    const toc7 = specLines.find(l => l.startsWith("7. [第七章"))!;
+    expect(toc6).toContain(`（${ch6Rows.length} 項索引`);
+    expect(toc7).toContain(`（${ch7Rows.length} 項索引`);
+    expect(specLines.find(l => l.startsWith("## 第七章"))!).toContain(`（${ch7Rows.length} 項）`);
+    expect(specLines.find(l => l.startsWith("### 7.1"))!).toContain(`全部 ${ch7Rows.length} 項`);
+
+    // Header inventory quotes catalog union lengths and the chapter-7 spec table size.
+    const header = specLines.find(l => l.startsWith("> **規格範圍**"))!;
+    expect(header).toContain(
+      `${catalog.c2s.length - SERVER_COMPAT_C2S_OPCODES.length} 組 C->S、${SERVER_COMPAT_C2S_OPCODES.length} 組相容輔助（聯集 ${catalog.c2s.length}）`,
+    );
+    expect(header).toContain(
+      `${catalog.s2c.length} 組 S->C（本規格第七章索引 ${ch7Rows.length} 項＋伺服器 handler 補列 ${catalog.s2c.length - ch7Rows.length}）`,
+    );
+    expect(header).toContain(`${catalog.udpP2p.length} 組 MTUDP`);
+    expect(header).toContain(`${catalog.udpServerProbe.length} 組伺服器 UDP 探測`);
+
+    // Union composition: chapter tables are subsets of the catalog; server-only additions are pinned.
+    const specC2sOps = new Set<number>();
+    for (const l of ch6Rows) {
+      const m = /^\| `(\d+)`/.exec(l);
+      if (m) specC2sOps.add(Number(m[1]));
+    }
+    const specS2cOps = new Set<number>();
+    for (const l of ch7Rows) {
+      const m = /^\| `(\d+)`/.exec(l);
+      if (m) specS2cOps.add(Number(m[1]));
+    }
+    expect(catalog.c2s.filter(e => !specC2sOps.has(e.opcode)).map(e => e.opcode)).toEqual([15, 47, 124, 319]);
+    expect(catalog.s2c.filter(e => !specS2cOps.has(e.opcode)).map(e => e.opcode)).toEqual([55, 131, 287]);
+    expect(catalog.c2s.filter(e => specC2sOps.has(e.opcode)).length).toBe(specC2sOps.size);
+    expect(catalog.s2c.filter(e => specS2cOps.has(e.opcode)).length).toBe(specS2cOps.size);
+  });
+
+  test("documentation line citations resolve to their intended anchors", () => {
+    // Each citation fragment must exist in the citing file, and the cited line must
+    // still contain the intended anchor keyword (guards against line-shift drift).
+    const citations: Array<{
+      file: string;
+      fragment: string;
+      target: string;
+      line: number;
+      keyword: string;
+    }> = [
+      { file: "server/README.md", fragment: "`:943`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 943, keyword: "sub_op == 5" },
+      { file: "server/README.md", fragment: "`:935`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 935, keyword: "已檢視闖關元件在 150 分支" },
+      { file: "server/README.md", fragment: "`:709`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 709, keyword: "| `118`" },
+      { file: "server/README.md", fragment: "`:924`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 924, keyword: "0x004EA340" },
+      { file: "server/README.md", fragment: "`:342-343`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 342, keyword: "已更正" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:943`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 943, keyword: "sub_op == 5" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:935`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 935, keyword: "已檢視闖關元件在 150 分支" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:705`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 705, keyword: "| `114`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:2602`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 2602, keyword: "C->S 114" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:1369`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 1369, keyword: "S->C 150" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:700`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 700, keyword: "| `109`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:695`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 695, keyword: "| `104`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:649-651`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 649, keyword: "| `34`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:742`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 742, keyword: "| `255`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:773`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 773, keyword: "| `301`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:1347`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 1347, keyword: "S->C 135" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:2608`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 2608, keyword: "C->S 108" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:2573`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 2573, keyword: "CAdminPopupDlg" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:2432`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 2432, keyword: "坐騎拾取" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:2628`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 2628, keyword: "測試涵蓋部分處理器" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:706`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 706, keyword: "| `115`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:709`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 709, keyword: "| `118`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:924`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 924, keyword: "0x004EA340" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:339`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 339, keyword: "計時量" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:624`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 624, keyword: "| `1`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:639`", target: "BNB_TW_V22_SERVER_SPEC.md", line: 639, keyword: "| `18`" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:21`", target: "server/README.md", line: 21, keyword: "opcode4 註冊已有 login-role 閘" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:418`", target: "server/tools/generate-opcode-catalog.py", line: 418, keyword: "五建構點同構" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:483`", target: "server/tools/generate-opcode-catalog.py", line: 483, keyword: "ctor3 空形" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:3704`", target: "server/tests/server-e2e.test.ts", line: 3704, keyword: "Step C" },
+    ];
+    const cache = new Map<string, string[]>();
+    const linesOf = (file: string) => {
+      let ls = cache.get(file);
+      if (!ls) {
+        ls = readFileSync(resolve(root, file), "utf8").split("\n");
+        cache.set(file, ls);
+      }
+      return ls;
+    };
+    for (const c of citations) {
+      const citing = linesOf(c.file).join("\n");
+      expect(citing).toContain(c.fragment);
+      const targetLine = linesOf(c.target)[c.line - 1];
+      expect(targetLine, `${c.target}:${c.line} for ${c.file} ${c.fragment}`).toContain(c.keyword);
+    }
+  });
+
   test("preserves documented disagreements instead of silently resolving them", () => {
     expect(catalog.s2c.filter(e => e.inSpec && !e.inRegistry).map(e => e.opcode)).toEqual([1, 53, 266]);
     expect(catalog.s2c.filter(e => e.inRegistry && !e.inSpec).map(e => e.opcode)).toEqual([55, 131, 287]);
@@ -49,15 +161,17 @@ describe("traceable opcode catalog", () => {
     expect(c32.name).toContain("CEKeyDlg");
     expect(c32.knownDisagreement).toContain("尚非 EKey");
     expect(catalog.c2s.find(e => e.opcode === 117)!.serverCases).toHaveLength(2);
-    expect(catalog.c2s.find(e => e.opcode === 6)!.clientAudit!.server).toContain("提示比對失敗仍查詢帳號");
+    expect(catalog.c2s.find(e => e.opcode === 6)!.clientAudit!.server).toContain("強制驗證 S→C 4 簽發的 session key");
     expect(catalog.c2s.find(e => e.opcode === 6)!.clientAudit!.server).toContain("作頻道選擇提示");
     expect(catalog.c2s.find(e => e.opcode === 104)!.knownDisagreement).toContain("停用");
     expect(catalog.c2s.find(e => e.opcode === 337)!.knownDisagreement).toContain("vipFlag");
     expect(catalog.c2s.find(e => e.opcode === 21)!.clientAudit!.server).toContain("仍未充分檢查");
-    expect(catalog.c2s.find(e => e.opcode === 153)!.knownDisagreement).toContain("未充分驗證");
+    expect(catalog.c2s.find(e => e.opcode === 153)!.knownDisagreement).toContain("純解析");
+    expect(catalog.c2s.find(e => e.opcode === 136)!.knownDisagreement).toContain("CNetSyncMan");
+    expect(catalog.c2s.find(e => e.opcode === 137)!.knownDisagreement).toContain("115/116");
     expect(catalog.s2c.find(e => e.opcode === 153)!.knownDisagreement ?? "").not.toContain("未充分驗證");
     expect(catalog.c2s.find(e => e.opcode === 8)!.clientAudit!.wire).toContain("Crash_CA.dmp");
-    expect(catalog.c2s.find(e => e.opcode === 10)!.clientAudit!.server).toContain("不一致");
+    expect(catalog.c2s.find(e => e.opcode === 10)!.clientAudit!.server).toContain("清單請求");
     expect(catalog.c2s.find(e => e.opcode === 12)!.clientAudit!.wire).toContain("5 個 str、2 個 u32");
     expect(catalog.c2s.find(e => e.opcode === 34)!.clientAudit!.server).toContain("不一致");
     expect(catalog.c2s.find(e => e.opcode === 38)!.clientAudit!.server).toContain("不驗證");
@@ -144,12 +258,13 @@ describe("traceable opcode catalog", () => {
     expect(values("S2C", 127)).toEqual(Array.from({length: 18}, (_, i) => i + 1));
     expect(values("S2C", 242)).toEqual([10, 11, 12, 13, 14, 17]);
     expect(values("S2C", 243)).toEqual([15]);
-    expect(entries.find(e => e.direction === "C2S" && e.opcode === 100 && e.value === 5)!.observation).toContain("未專門處理");
+    expect(entries.find(e => e.direction === "C2S" && e.opcode === 100 && e.value === 5)!.observation).toContain("已設專屬分支");
     expect(entries.find(e => e.direction === "S2C" && e.opcode === 243 && e.value === 15)!.observation).toContain("u8 count");
     expect(entries.find(e => e.direction === "S2C" && e.opcode === 127 && e.value === 14)!.observation).toContain("重複扣稅");
     expect(entries.find(e => e.direction === "C2S" && e.opcode === 72 && e.value === 2)!.operator).toBe("gte");
     expect(entries.find(e => e.direction === "C2S" && e.opcode === 113 && e.value === 5)!.observation).toContain("不可視為對稱");
-    expect(entries.find(e => e.direction === "C2S" && e.opcode === 146 && e.value === 5)!.observation).toContain("兩者不同");
+    expect(entries.find(e => e.direction === "C2S" && e.opcode === 146 && e.value === 5)!.observation).toContain("席位 0..7");
+    expect(entries.find(e => e.direction === "C2S" && e.opcode === 146 && e.value === 5)!.observation).toContain("剩餘毫秒」錯");
     for (const e of entries) {
       const parent = e.direction === "C2S" ? catalog.c2s : catalog.s2c;
       expect(parent.some(p => p.opcode === e.opcode)).toBe(true);
@@ -185,5 +300,84 @@ describe("traceable opcode catalog", () => {
         expect(sourceLine(builder.source)).toContain(`function ${builder.name}(`);
       }
     }
+  });
+});
+
+describe("audit inventory citation guard", () => {
+  const report = readFileSync(resolve(root, "AUDIT_INVENTORY.md"), "utf8");
+  const citationPath: Record<string, string> = {
+    README: "server/README.md",
+    spec: "BNB_TW_V22_SERVER_SPEC.md",
+    "world-state": "server/src/models/world-state.ts",
+    "game-handler": "server/src/handlers/game-handler.ts",
+    "auth-handler": "server/src/handlers/auth-handler.ts",
+    "strict-channel-handoff": "server/src/protocol/strict-channel-handoff.ts",
+    "channel-handoff": "server/src/protocol/channel-handoff.ts",
+    server: "server/src/server.ts",
+    config: "server/src/config.ts",
+    database: "server/src/db/database.ts",
+    cipher: "server/src/crypto/cipher.ts",
+    "opcode-catalog": "server/src/protocol/opcode-catalog.json",
+    "generate-opcode-catalog": "server/tools/generate-opcode-catalog.py",
+    "opcode-catalog.test": "server/tests/opcode-catalog.test.ts",
+    "udp-server": "server/src/net/udp-server.ts",
+    "admin-handler": "server/src/admin/admin-handler.ts",
+    types: "server/src/models/types.ts",
+    "packet-io": "server/src/crypto/packet-io.ts",
+    "packet-router": "server/src/handlers/packet-router.ts",
+    "room-handler": "server/src/handlers/room-handler.ts",
+    "lobby-handler": "server/src/handlers/lobby-handler.ts",
+    "shop-social": "server/src/handlers/shop-social-handler.ts",
+  };
+  const keys = Object.keys(citationPath).sort((a, b) => b.length - a.length);
+  const citationPattern = new RegExp(
+    "`?(?:server/)?(" +
+      keys.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") +
+      ")(?:\\.ts|\\.md|\\.py|\\.json)?`?\\s*[:：]\\s*(\\d{1,5})(?:\\s*[-–]\\s*(\\d{1,5}))?",
+    "g",
+  );
+  const lineCache = new Map<string, string[]>();
+  function inventoryLine(fileKey: string, lineNo: number): string {
+    const path = citationPath[fileKey]!;
+    let lines = lineCache.get(path);
+    if (!lines) {
+      lines = readFileSync(resolve(root, path), "utf8").split("\n");
+      lineCache.set(path, lines);
+    }
+    const line = lines[lineNo - 1];
+    if (line === undefined) throw new Error(`Stale inventory citation: ${fileKey}:${lineNo}`);
+    return line;
+  }
+
+  test("every file:line citation in AUDIT_INVENTORY.md resolves to an existing line", () => {
+    let matched = 0;
+    citationPattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = citationPattern.exec(report)) !== null) {
+      const fileKey = m[1]!;
+      const start = Number(m[2]);
+      const end = m[3] === undefined ? start : Number(m[3]);
+      expect(citationPath[fileKey]).toBeDefined();
+      inventoryLine(fileKey, start);
+      if (end !== start) inventoryLine(fileKey, end);
+      matched += 1;
+    }
+    // Guard against the extraction pattern rotting silently.
+    expect(matched).toBeGreaterThanOrEqual(50);
+  });
+
+  test("critical inventory citations pin their content", () => {
+    expect(inventoryLine("world-state", 385)).toContain("verifySessionToken");
+    expect(inventoryLine("world-state", 197)).toContain("DEFAULT_CUSTOM_FUSE_MS");
+    expect(inventoryLine("world-state", 966)).toContain("Soft destructible brick");
+    expect(inventoryLine("spec", 835)).toContain("LOGIN_*");
+    expect(inventoryLine("spec", 835)).toContain("opcode4");
+    expect(inventoryLine("spec", 78)).toContain("0x00668E80");
+    expect(inventoryLine("spec", 2473)).toContain("S->C 155");
+    expect(inventoryLine("README", 24)).toContain("scrypt");
+    expect(inventoryLine("README", 74)).toContain("rngSeed");
+    expect(inventoryLine("auth-handler", 1057)).toContain("C17");
+    expect(inventoryLine("database", 590)).toContain("!password");
+    expect(inventoryLine("game-handler", 134)).toContain("shieldUntilMs");
   });
 });

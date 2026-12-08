@@ -82,7 +82,7 @@ describe("typed source-derived protocol catalog", () => {
     expect(matchCatalogSubcommands("S2C", 183, "timebomb-server-subop-le32", 0x100000000)).toEqual([]);
     expect(matchCatalogSubcommands("S2C", 126, "exchange-status", 14)).toEqual([]);
     expect(matchCatalogSubcommands("S2C", 127, "exchange-status", 14)).toHaveLength(1);
-    expect(ServerExchangeAction).toEqual({ RESET: 0, CANCEL_LOCK: 1, CONFIRM: 2, SUBMIT_OFFER: 3, ERROR_NOTICE: 255 });
+    expect(ServerExchangeAction).toEqual({ RESET: 0, CANCEL_LOCK: 1, CANCEL: 2, SUBMIT_OFFER: 3, FINAL_CONFIRM: 5, ERROR_NOTICE: 255 });
   });
 
   test("returned indexed data and nested evidence cannot be mutated", () => {

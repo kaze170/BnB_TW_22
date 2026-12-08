@@ -16,6 +16,7 @@ import {
   isSurvivalGameMode,
 } from "../models/types.ts";
 import type { PlayerSession, WorldState } from "../models/world-state.ts";
+import { DEFAULT_CUSTOM_FUSE_MS } from "../models/world-state.ts";
 import { enterChannelLobby } from "./auth-handler.ts";
 import { buildGameInitPacketS2C135 } from "./room-handler.ts";
 
@@ -69,6 +70,7 @@ function fireDartRayAndDetonate(
 function applyFieldItemPickupAndBroadcastS2C141(
   room: RoomModel,
   match: ActiveMatchState,
+  session: { sessionId: number },
   slotIdx: number,
   dropUidOrCellIdx: number,
   itemTypeId: number,
@@ -76,19 +78,40 @@ function applyFieldItemPickupAndBroadcastS2C141(
 ): void {
   let colX = dropUidOrCellIdx % match.width;
   let rowY = Math.floor(dropUidOrCellIdx / match.width);
-  if (!match.drops.delete(`${colX},${rowY}`)) {
+  let actualType: number | undefined;
+  let dropKey: string | undefined;
+  const directKey = `${colX},${rowY}`;
+  const directDrop = match.drops.get(directKey);
+  if (directDrop) {
+    actualType = directDrop.itemTypeId;
+    dropKey = directKey;
+  } else {
     for (const [key, drop] of match.drops.entries()) {
       if ((drop.dropUid & 0xff) === (dropUidOrCellIdx & 0xff)) {
         colX = drop.tileX;
         rowY = drop.tileY;
-        match.drops.delete(key);
+        actualType = drop.itemTypeId;
+        dropKey = key;
         break;
       }
     }
   }
 
   const rt = match.players.get(slotIdx);
-  if (rt) {
+  // Pickup integrity: the claimed drop must exist, the claimant session must
+  // own the target seat, and the collector must stand on/next to the drop's
+  // tile (40px grid, Chebyshev <= 1). The drop's recorded type wins over the
+  // packet's claim so a forged type cannot upgrade a pickup. A forged claim
+  // still echoes the wire packet but grants nothing — and never consumes
+  // the drop.
+  const ownsSeat = room.slots.some((s) => s.sessionId === session.sessionId && s.slotIdx === slotIdx);
+  const nearDrop =
+    rt !== undefined &&
+    Math.abs(rt.pixelX - (colX * 40 + 20)) <= 40 &&
+    Math.abs(rt.pixelY - (rowY * 40 + 20)) <= 40;
+  if (actualType !== undefined && rt !== undefined && ownsSeat && nearDrop) {
+    if (dropKey !== undefined) match.drops.delete(dropKey);
+    itemTypeId = actualType;
     const bomberAttr = world.assets.bombers[rt.bomberId];
     if (itemTypeId === 0) rt.bmbStat = Math.min(bomberAttr?.bmbMax ?? 10, rt.bmbStat + 1);
     else if (itemTypeId === 1) rt.pwrStat = Math.min(bomberAttr?.pwrMax ?? 7, rt.pwrStat + 1);
@@ -211,7 +234,7 @@ export function handleGamePacket(
       let extA = 0;
       let extB = 0;
       let extC = 0;
-      let customFuseMs = 2700;
+      let customFuseMs = DEFAULT_CUSTOM_FUSE_MS;
       if ((bombFlags & 0x20) !== 0 && r.remaining >= 5) {
         extA = r.readU8();
         extB = r.readU8();
@@ -312,10 +335,15 @@ export function handleGamePacket(
         world.broadcastRoom(room, p137);
       }
 
-      // Server packs the low nibble of the C->S tail into S->C 139; the
-      // client reads the high nibble as a mode, but this mapping is unverified.
+      // `S->C 139` `sub_4EC6AE`: byte0 = `[u8 ((mode << 4) | slot)]` — high
+      // nibble = mode (0..3 -> `sub_4425CF` land style stored at bomb+86;
+      // >3 -> `sub_442542` slide dir = mode-4), low nibble = actor slot.
+      // The C->S tail is a timing value (0 = detonate now; nonzero = delay ms:
+      // senders write 0/300 or `2*(100-clock)`/`1200*i/1000-2*clock`), NOT a
+      // style — packing its low nibble produced bogus modes (300 -> 0xC ->
+      // slide dir 8). Broadcast mode 0 = plain land style instead.
       const p139 = new PacketWriter(139);
-      p139.writeU8(((action & 0x0f) << 4) | (actorSlot & 0x0f));
+      p139.writeU8((0 << 4) | (actorSlot & 0x0f));
       p139.writeU16(bombUid);
       p139.writeU8(x);
       p139.writeU8(y);
@@ -339,10 +367,10 @@ export function handleGamePacket(
         let extA = 0;
         let extB = 0;
         let extC = 0;
-        let fuseMs = 2700;
+        let fuseMs = DEFAULT_CUSTOM_FUSE_MS;
 
         if (subOp === 1) {
-          // sub_4EA340: [slotIdx, 1, rowY, colX, power, bombFlags]
+          // sub_4EA34D: [slotIdx, 1, rowY, colX, power, bombFlags]
           tileY = r.readU8();
           tileX = r.readU8();
           rawPower = r.remaining >= 1 ? r.readU8() : rt.pwrStat;
@@ -406,21 +434,20 @@ export function handleGamePacket(
         return true;
       }
 
-      // subOp === 2 or 4: Bomb Slide / Throw (`[slotIdx, 2|4, a, b, c]`) OR `sub_4EA457` (`0x004EA457`: `[owner, 2, itemType, rowY, colX]` -> `S->C 181` / `180`)
+      // subOp === 2 or 4: the ONLY client builders are `sub_4EA457`
+      // (`0x004EA457`, NPC/battle-script map event emitted next to the
+      // `C->S 117` script packet: `[slot, 2, type(this+52), rowY, colX]` ->
+      // `S->C 181`) and `sub_4EA3CD` (`0x004EA3CD`, `CGOSealBomb::sub_51CD32`:
+      // `[slot, 4, arg, tileY, tileX]` -> `S->C 180`) — exactly four C->S 118
+      // build points exist (subOp 1..4), none of them a bomb slide. Slides are
+      // `C->S 123` / `C->S 108`; a previous branch also treated subOp 2/4 as a
+      // slide whenever the third byte matched a live bombUid, but bomb UIDs
+      // (1, 2, 3 ...) collide with tile coordinates, so a real NPC event could
+      // teleport a bomb and broadcast a bogus `S->C 139`.
       const bA = r.readU8();
       const bB = r.readU8();
       const bC = r.remaining >= 1 ? r.readU8() : 0;
-      const bomb = bC > 0 ? match.bombs.get(bC) : undefined;
-      if (bomb && bA < match.width && bB < match.height) {
-        bomb.tileX = bA;
-        bomb.tileY = bB;
-        const p139 = new PacketWriter(139);
-        p139.writeU8(((subOp & 0x0f) << 4) | (slotIdx & 0x0f));
-        p139.writeU16(bomb.bombUid);
-        p139.writeU8(bA);
-        p139.writeU8(bB);
-        world.broadcastRoom(room, p139);
-      } else if (subOp === 2 && bC < match.width && bB < match.height) {
+      if (subOp === 2 && bC < match.width && bB < match.height) {
         // `sub_4EA457` (`0x004EA457` -> `S->C 181` `0x004EEC85`): `[u8 slotIdx, u8 itemTypeId, u8 rowY, u8 colX]`
         match.traps.set(`${bC},${bB}`, {
           ownerSlot: slotIdx,
@@ -508,7 +535,7 @@ export function handleGamePacket(
           const slotIdx = r.readU8() & 0x0f;
           const dropUid = r.readU8();
           const itemTypeId = r.readU8();
-          applyFieldItemPickupAndBroadcastS2C141(room, match, slotIdx, dropUid, itemTypeId, world);
+          applyFieldItemPickupAndBroadcastS2C141(room, match, session, slotIdx, dropUid, itemTypeId, world);
           return true;
         }
         if (opcode === 112 && r.remaining >= 3 && !match.finished) {
@@ -524,6 +551,18 @@ export function handleGamePacket(
           return true;
         }
         const mySlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
+        // Real-client load handshake: `C->S 111 []` is the only proven ready
+        // signal (the old short `C->S 108` trigger has no sender in the
+        // client at all — single 9-byte builder). `S->C 135` is the sole
+        // source of match durations / UDP relay (S->C 113 carries neither),
+        // so the first handshake per session receives game init once;
+        // periodic heartbeats must not re-send it. Short-108 stays as a
+        // defensive fallback with its original per-packet behaviour.
+        if (opcode === 111 && !match.finished && !(match.initSentSessions?.has(session.sessionId))) {
+          (match.initSentSessions ??= new Set<number>()).add(session.sessionId);
+          session.sendPacket(buildGameInitPacketS2C135(match, world));
+          if (mySlot !== undefined) world.broadcastRoom(room, buildStageLoadedReadyPacketS2C136(mySlot));
+        }
         if (mySlot !== undefined) {
           const rt = match.players.get(mySlot);
           if (rt) rt.clientReadyAck = true;
@@ -557,7 +596,12 @@ export function handleGamePacket(
       const py = r.readU16();
 
       const rt = match.players.get(slotIdx);
-      if (rt) {
+      // Position integrity: only the sender's OWN seat may be moved by this
+      // packet — a cross-slot tag (e.g. a killer reporting a victim's pop in
+      // sub-op 0x4) still reaches the sub-op dispatch below, but can never
+      // teleport another player or advance their kart checkpoint progress.
+      const ownSlot113 = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
+      if (rt && ownSlot113 !== undefined && slotIdx === ownSlot113) {
         rt.pixelX = px;
         rt.pixelY = py;
         if (rt.alive && !rt.trapped && subOp !== 0x0 && subOp !== 0x2 && subOp !== 0x4) {
@@ -1006,7 +1050,7 @@ export function handleGamePacket(
     // C->S 120:
     //  - `CGameMsgCache::sub_4E8CCC` (`0x004E8CCC`, `8` bytes): `[u8(0), u16 px, u16 py, u8 dir, u16 slotIdx]`
     //    -> Real `CA.exe` `CGODart` Throw -> Broadcasts `S->C 145` (`0x004EA9CC`) & pierces first bomb on ray!
-    //  - `0..1`-byte Time-Up / Draw Sync Request -> Settles match!
+    //  - `0..1`-byte Time-Up / Draw Sync Request -> Settles match once the server's own clock has expired!
     case 120: {
       if (room && match && !match.finished) {
         if (r.remaining >= 8) {
@@ -1028,7 +1072,14 @@ export function handleGamePacket(
           fireDartRayAndDetonate(room, match, Math.floor(px / 40), Math.floor(py / 40), dir, world);
           return true;
         }
-        world.settleMatch(room, 0);
+        // Time-Up / Draw Sync (`0..1` byte): honored only once the SERVER's
+        // own clock has expired — the same condition as the 20Hz tick — so a
+        // premature request can no longer force an early draw mid-match. The
+        // outcome is shared with the tick via `settleMatchOnTimeout`
+        // (survival: highest-kills team; else draw) so both paths agree.
+        if ((Date.now() - match.startedAtMs) / 1000 >= match.durationSec) {
+          world.settleMatchOnTimeout(room);
+        }
       }
       return true;
     }
@@ -1219,6 +1270,8 @@ export function handleGamePacket(
       const rowY = r.readU8();
       const spawnIdx = r.readU8();
       const slotIdx = r.readU8() & 0x0f;
+      // Own-seat only: a session may only respawn its own player.
+      if (!room.slots.some((s) => s.sessionId === session.sessionId && s.slotIdx === slotIdx)) return true;
       const rt = match.players.get(slotIdx);
       if (rt) {
         rt.alive = true;
@@ -1244,6 +1297,8 @@ export function handleGamePacket(
     case 126: {
       if (!room || !match || match.finished) return true;
       const slotIdx = r.readU8();
+      // Own-seat only: a session may only respawn its own player.
+      if (!room.slots.some((s) => s.sessionId === session.sessionId && s.slotIdx === slotIdx)) return true;
       const rt = match.players.get(slotIdx);
       if (rt) {
         rt.alive = true;
@@ -1261,17 +1316,16 @@ export function handleGamePacket(
     //  - Practice Mode (`Stage 19`): End Practice Stage (`[u8 flag]`) -> returns to Lobby
     case 127: {
       if (room && match && !match.finished && isKartGameMode(room.gameMode, room.subRule, room.mapFileName)) {
-        const slotIdx = r.remaining >= 1
-          ? (r.readU8() & 0x07)
-          : (room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx ?? 0);
-        const rt = match.players.get(slotIdx);
-        const targetLaps = Math.max(1, match.targetLaps ?? room.targetLaps ?? 3);
-        if (rt && rt.alive) {
-          rt.kartLap = targetLaps;
-          rt.kartNextCheckpoint = 1;
-          world.broadcastKartStandingsS2C164(room);
-          const winKey = rt.team > 0 ? rt.team : rt.slotIdx + 10;
-          world.settleMatch(room, winKey);
+        // Own seat only, and parse-only: settlement is server-authoritative
+        // (checkpoint progression from movement packets + match timeout), so
+        // a bare finish packet can no longer force-end the race from lap 0
+        // or claim another player's slot to pick the winner.
+        const ownSlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
+        if (r.remaining >= 1) {
+          const claimed = r.readU8() & 0x07;
+          if (ownSlot === undefined || claimed !== ownSlot) return true;
+        } else if (ownSlot === undefined) {
+          return true;
         }
         return true;
       }
@@ -1294,16 +1348,18 @@ export function handleGamePacket(
       const b1 = r.readU8();
       const b2 = r.readU8();
       const rt = match.players.get(slotIdx);
+      // Own seat only: both branches describe the sender's own player
+      // (kart progress / mount state) — never another slot's.
+      const ownSlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
+      if (ownSlot === undefined || slotIdx !== ownSlot) return true;
       if (isKartGameMode(room.gameMode, room.subRule, room.mapFileName)) {
         if (rt && rt.alive) {
-          rt.kartLap = b1;
-          rt.kartNextCheckpoint = Math.max(1, b2);
+          // Parse-only echo: the SERVER owns lap/checkpoint progress
+          // (movement-driven `checkKartCheckpointProgress` + match timeout),
+          // so a client report can never write progress, rewrite the expected
+          // checkpoint to short-circuit the sequence, or force a finish. The
+          // HUD is re-broadcast from authoritative state instead.
           world.broadcastKartStandingsS2C164(room);
-          const targetLaps = Math.max(1, match.targetLaps ?? room.targetLaps ?? 3);
-          if (rt.kartLap >= targetLaps) {
-            const winKey = rt.team > 0 ? rt.team : rt.slotIdx + 10;
-            world.settleMatch(room, winKey);
-          }
         }
         return true;
       }
@@ -1321,8 +1377,14 @@ export function handleGamePacket(
     }
 
     // The reviewed Game-stage 117 client senders use the second u16 as a
-    // script event, not an attacker slot. Do not interpret them as damage;
-    // actual Game-stage event handling remains unimplemented.
+    // script event, not an attacker slot. Do not interpret them as damage.
+    // Scoped in round 37 (A1): senders are fire-and-forget with local effects
+    // (CMapActionObjState::sub_51F5CD), the game-stage dispatch (sub_4F672F)
+    // has no object-state receive case among its 40 handled opcodes, and
+    // cross-client consistency derives from the already-synced trigger
+    // channels (C->S 118 -> S->C 181, C->S 119 -> S->C 149/155, S->C 125
+    // time). Ignoring stays safe (test-pinned); the original server's 117
+    // contract is unknowable without an original server.
     case 117:
       return true;
 
@@ -1342,6 +1404,15 @@ export function handleGamePacket(
       if (!attackerRt) return true;
       const mon = match.monsters.get(monUid);
       if (mon && mon.alive) {
+        // The reported hit must originate from the attacker's real position:
+        // same or adjacent tile on the 40px grid. Without this, any seated
+        // player could farm kills/lucci and force stage clear from across
+        // the map using only their own (verified) seat.
+        const atkTx = Math.floor(attackerRt.pixelX / 40);
+        const atkTy = Math.floor(attackerRt.pixelY / 40);
+        if (Math.abs(atkTx - mon.tileX) > 1 || Math.abs(atkTy - mon.tileY) > 1) {
+          return true;
+        }
         world.applyMonsterDamage(room, mon, 1, attackerRt);
       }
       return true;
@@ -1351,24 +1422,19 @@ export function handleGamePacket(
     // Verified in CA.exe.c: `[u8 cnt, cnt × [u8 itemType, u8 colX, u8 rowY]]`
     // Note: Clients already spawn soft-block items locally via shared `rngSeed`; NEVER emit `S->C 140` here (`140` is push-box)!
     case 131: {
-      if (!room || !match || match.finished) return true;
-      const cnt = r.readU8();
-      for (let i = 0; i < cnt && r.remaining >= 3; i++) {
-        const itemType = r.readU8();
-        const colX = r.readU8();
-        const rowY = r.readU8();
-        if (colX < match.width && rowY < match.height) {
-          const cellIdx = rowY * match.width + colX;
-          match.blockGrid[cellIdx] = 0xffffffff;
-          if (itemType !== 0xff) {
-            match.drops.set(`${colX},${rowY}`, {
-              dropUid: cellIdx,
-              tileX: colX,
-              tileY: rowY,
-              itemTypeId: itemType,
-            });
-          }
-        }
+      // Parse-only: soft-block destruction and item spawns are client-local.
+      // CA evidence (B18): the item types in this report are chosen at BUILD
+      // time by CRT `rand() % 100` + a 100-entry weight table (`sub_585FF0`,
+      // called from both builders) — not by a per-cell shared-hash; any
+      // shared-`rngSeed` determinism for display-side generation is
+      // unverified. Applying a client's report here let any player clear
+      // blocks or spawn items anywhere on the map, and `S->C 140` must never
+      // be emitted for these (140 is push-box).
+      /* cnt */ if (r.remaining >= 1) r.readU8();
+      for (let i = 0; i < 64 && r.remaining >= 3; i++) {
+        r.readU8(); // itemType
+        r.readU8(); // colX
+        r.readU8(); // rowY
       }
       return true;
     }
@@ -1474,7 +1540,7 @@ export function handleGamePacket(
         return true;
       }
 
-      applyFieldItemPickupAndBroadcastS2C141(room, match, b0, b1, b2, world);
+      applyFieldItemPickupAndBroadcastS2C141(room, match, session, b0, b1, b2, world);
       return true;
     }
 
@@ -1514,9 +1580,16 @@ export function handleGamePacket(
     case 133: {
       if (!room || !match || match.finished) return true;
       /* randByte */ if (r.remaining >= 1) r.readU8();
-      /* px */ if (r.remaining >= 4) r.readU32();
-      /* py */ if (r.remaining >= 4) r.readU32();
-      const mySlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx ?? 0;
+      const px = r.remaining >= 4 ? r.readU32() : -1;
+      const py = r.remaining >= 4 ? r.readU32() : -1;
+      const mySlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
+      if (mySlot === undefined) return true;
+      const rt133 = match.players.get(mySlot);
+      if (!rt133) return true;
+      // The claimed bag pixel position must be on/next to the collector
+      // (40px grid, Chebyshev <= 1): a stationary account cannot farm lucci
+      // from across the map, and every grant stays tied to a real location.
+      if (Math.abs(rt133.pixelX - px) > 40 || Math.abs(rt133.pixelY - py) > 40) return true;
       const bonusLucci = 150;
       let newTotalBonus = bonusLucci;
       if (session.primaryAccount) {
@@ -1547,6 +1620,8 @@ export function handleGamePacket(
     case 144: {
       if (!room || !match || match.finished) return true;
       const slotIdx = (r.remaining >= 1 ? r.readU8() : 0) & 0x0f;
+      // Own-seat only: a session may only resurrect its own player.
+      if (!room.slots.some((s) => s.sessionId === session.sessionId && s.slotIdx === slotIdx)) return true;
       const rt = match.players.get(slotIdx);
       if (rt) {
         rt.alive = true;
@@ -1602,6 +1677,10 @@ export function handleGamePacket(
       // `CBulaComponent` (`0x004E9C99` `C->S 138 [u8 slotIdx, u8 cnt, cnt × [u8 x, u8 y]]` -> `S->C 178` `0x004F88AD`)
       if (opcode === 138 && bulaMode && r.remaining >= 2) {
         const slotIdx = r.readU8() & 0x0f;
+        // Own-seat only: paint may only be reported for the sender's own
+        // slot (players cannot credit — or grief — another player's paint).
+        const ownSlot138 = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
+        if (ownSlot138 === undefined || slotIdx !== ownSlot138) return true;
         const cnt = Math.min(64, r.readU8());
         const pts: Array<{ a: number; b: number }> = [];
         for (let i = 0; i < cnt && r.remaining >= 2; i++) {
@@ -1628,6 +1707,9 @@ export function handleGamePacket(
       // `CBulaComponent` (`0x004FAF56` `C->S 139` -> `S->C 179` `0x004F93D6`)
       if (opcode === 139 && bulaMode && r.remaining >= 4) {
         const slotIdx = r.readU8() & 0x0f;
+        // Own-seat only (same rule as `0x004FB768` above).
+        const ownSlot139 = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
+        if (ownSlot139 === undefined || slotIdx !== ownSlot139) return true;
         const cnt = Math.min(64, r.readU8());
         const captured: Array<{ x: number; y: number }> = [];
         for (let i = 0; i < cnt && r.remaining >= 2; i++) {
@@ -1688,19 +1770,40 @@ export function handleGamePacket(
             bestKey = k;
           }
         }
+        // NOTE: bula settlement is client-paced — the 138/139 tally (own-seat
+        // enforced above) and this sender's signal define the standings; the
+        // 20Hz timeout is the hard backstop for a client that never sends 140.
         world.settleMatch(room, bestKey);
         return true;
       }
 
-      const monsterUid = r.remaining >= 2 ? r.readU16() : r.remaining >= 1 ? r.readU8() : 1;
-      const mon = match.monsters.get(monsterUid) ?? [...match.monsters.values()].find((m) => m.alive);
+      // Outside Bula mode `138/139/140` carry no monster-hit meaning — never
+      // let them fall through into the damage path below.
+      if (opcode === 138 || opcode === 139 || opcode === 140) return true;
+
+      // `C->S 136` (short form) / `C->S 137`: simplified monster hit report.
+      // Same authority bar as `C->S 115/116`: the sender must be seated in
+      // this match, the reported monster must exist (no first-alive fallback,
+      // no default id), and the sender's real position must be on the same or
+      // an adjacent 40px tile — otherwise any seated player could farm kills
+      // and force the final-stage settle from across the map.
+      const mySlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
+      if (mySlot === undefined) return true;
+      const atkRt = match.players.get(mySlot);
+      if (!atkRt) return true;
+      const monsterUid = r.remaining >= 2 ? r.readU16() : r.remaining >= 1 ? r.readU8() : undefined;
+      if (monsterUid === undefined) return true;
+      const mon = match.monsters.get(monsterUid);
       if (mon && mon.alive) {
+        const atkTx = Math.floor(atkRt.pixelX / 40);
+        const atkTy = Math.floor(atkRt.pixelY / 40);
+        if (Math.abs(atkTx - mon.tileX) > 1 || Math.abs(atkTy - mon.tileY) > 1) {
+          return true;
+        }
         mon.hp = Math.max(0, mon.hp - 1);
         if (mon.hp === 0) {
           mon.alive = false;
-          const mySlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx ?? 0;
-          const rt = match.players.get(mySlot);
-          if (rt) rt.kills++;
+          atkRt.kills++;
         }
       }
       if (match.monsters.size > 0 && ![...match.monsters.values()].some((m) => m.alive)) {
@@ -1725,6 +1828,12 @@ export function handleGamePacket(
         } else {
           const p266 = new PacketWriter(266);
           world.broadcastRoom(room, p266);
+          // Final stage cleared via adjacent hit reports: settle here — the
+          // C->S 153 summary ACK no longer triggers settlement, so the
+          // server must close the match itself (mirrors applyMonsterDamage).
+          const firstRt = match.players.get(mySlot) ?? [...match.players.values()][0];
+          const winKey = firstRt ? (firstRt.team > 0 ? firstRt.team : firstRt.slotIdx + 10) : 1;
+          world.settleMatch(room, winKey);
         }
       }
       return true;
@@ -1808,14 +1917,30 @@ export function handleGamePacket(
     // them as a settlement request. The remaining parser and response are
     // not verified client compatibility or a security boundary.
     case 114: {
-      if (room && match) {
+      // 第四十六輪審計：加 `match.finished` 閘（與 case146 一致、fail-closed）
+      // — 結算後不再接受觀測快照與149[14] 觸發；權限＝room+match（建包點
+      // CStageClearComponent::sub_50F105 虛擬分派，客戶端階段/模式精確條件
+      // 待實機，見 README C→S 114 段）。
+      if (room && match && !match.finished) {
         if (r.remaining >= 6) {
           const p1 = r.readU16();
           const p2 = r.readU16();
-          const cnt = Math.min(64, r.readU16());
-          const objects: Array<{ id: number; state: number }> = [];
-          for (let i = 0; i < cnt && r.remaining >= 8; i++) {
-            objects.push({ id: r.readU32(), state: r.readU32() });
+          // `sub_50EA21` (`0x0050EA21`): header `u16 p1 (word 186), u16 p2
+          // (word 188)`, then `u16 cnt` and `cnt x [u8 colX, u8 rowY]` — each
+          // element is a grid-cell coordinate pair from the free-cell scan
+          // (`sub_4E1AE4`, predicate `sub_4E10A1`: no block, no cell entity,
+          // empty per-cell container). Proof of order: the predicate indexes
+          // `15 * row + col` (width 15) and `630 * row + 42 * col` (42 B/cell),
+          // outer loop = col, inner loop = row, so the pair is [col, row];
+          // 195 = 13 x 15 = whole grid (the client's cap). Pairs arrive
+          // shuffled (`sub_4E13BB`). A previous parser read u32 x 2 per entry
+          // and could never consume the real 2-byte pairs (or glued four pairs
+          // into one bogus object); snapshots are observational only — no
+          // settlement path reads them.
+          const cnt = Math.min(195, r.readU16());
+          const objects: Array<{ colX: number; rowY: number }> = [];
+          for (let i = 0; i < cnt && r.remaining >= 2; i++) {
+            objects.push({ colX: r.readU8(), rowY: r.readU8() });
           }
           const mySlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx ?? 0;
           match.lastStageSyncSnapshot = { slotIdx: mySlot, p1, p2, objects };
@@ -1833,20 +1958,15 @@ export function handleGamePacket(
 
     // C->S 153 (`0x0050E735` `CStageClearComponent` `[u8 slotIdx, u8 stageCount, u8 clearGrade]`): Stage Clear Summary Ack
     case 153: {
-      // The reviewed client form has three bytes. Reject truncated payloads;
-      // a complete packet can still trigger settlement without sufficient
-      // authority or game-state validation, so this is not a security fix.
+      // Parse-only ACK: the reviewed client form has three bytes, and this
+      // packet must never trigger settlement. Every settle path is
+      // server-authoritative (stage clear, eliminations, kart finish,
+      // timeout, wipes) — otherwise any seated player could force-end a
+      // running match and pick the winning team with a full payload.
       if (r.remaining < 3) return true;
-      const slotIdx = r.readU8() & 0x07;
+      r.readU8(); // slotIdx
       r.readU8(); // stageCount
       r.readU8(); // clearGrade
-      if (room && match && !match.finished) {
-        const chosenRt =
-          (slotIdx >= 0 ? match.players.get(slotIdx) : undefined) ??
-          [...match.players.values()][0];
-        const winKey = chosenRt ? (chosenRt.team > 0 ? chosenRt.team : chosenRt.slotIdx + 10) : 1;
-        world.settleMatch(room, winKey);
-      }
       return true;
     }
 
@@ -1902,7 +2022,13 @@ export function handleGamePacket(
           break;
         }
         case 5: {
-          // `CTimebombDetermined` (`0x0050B796`) Collision Pass `[u32BE newHolderSlot]` -> `S->C 183 [u32LE(3), u32LE(newHolderSlot)]`
+          // `CTimebombDetermined` (`sub_50B6D7` `0x0050B6D7`, build instr `0x0050B796`) Collision Pass
+          // `[u8(5), u32BE targetSlot]` -> `S->C 183 [u32LE(3), u32LE(newHolderSlot)]`.
+          // u32 = `*(this+5)` is the pass-target / NEW-HOLDER SEAT (0..7) — proven by the
+          // `n7=0..7` seat-selection loop that writes `this+5` and `sub_5099A2`'s `n7<=7`
+          // player-by-seat lookup (same lookup as holder `this+4`); the old spec's
+          // "remaining milliseconds" reading is refuted. Fires when an already-armed
+          // target stops satisfying `sub_50A46F` (holder state 2/3 + 64x28 range box).
           const newHolder = r.remaining >= 4 ? r.readU32() : r.remaining >= 1 ? r.readU8() : 0;
           world.passTimebomb(room, newHolder, nowMs);
           break;

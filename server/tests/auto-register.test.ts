@@ -39,6 +39,12 @@ function fixture(db: GameDatabase, autoRegister: boolean, role: "login" | "chann
     db,
     assets: { validAvatarAssets: new Set<string>() },
     verifySessionToken: () => null,
+    isHandoffLocked: () => false,
+    recordHandoffAuthFailure: () => {},
+    clearHandoffAuthFailures: () => {},
+    isLoginLocked: () => false,
+    recordLoginAuthFailure: () => {},
+    clearLoginAuthFailures: () => {},
   } as unknown as WorldState;
   return { session, world, sent, get disconnected() { return disconnected; } };
 }
@@ -61,13 +67,13 @@ describe("auto-registration configuration", () => {
     } finally { db.close(); }
   });
 
-  test("each path forwards the configured value to the database", () => {
+  test("login paths forward the configured value; C->S 6 never auto-creates", () => {
     const db = new GameDatabase(":memory:");
     const auth = spyOn(db, "authenticateOrAutoCreate").mockImplementation(() => ({ status: 2 }));
     try {
       for (const enabled of [true, false]) {
-        for (const opcode of opcodes) {
-          const f = fixture(db, enabled, opcode === 6 ? "channel" : "login");
+        for (const opcode of [2, 11, 31, 33] as const) {
+          const f = fixture(db, enabled);
           const id = `forward-${opcode}`;
           expect(handleAuthPacket(f.session, opcode, readerFor(opcode, id), f.world)).toBe(true);
           expect(auth).toHaveBeenCalledTimes(1);
@@ -75,6 +81,16 @@ describe("auto-registration configuration", () => {
           expect(auth.mock.calls[0]![2]).toBe(enabled);
           auth.mockClear();
         }
+        // The channel handoff admission path never reaches automatic
+        // creation: a tokenless entry disconnects without touching the db,
+        // regardless of the auto-register flag.
+        const handoff = fixture(db, enabled, "channel");
+        const handoffId = `forward-6-${enabled}`;
+        expect(handleAuthPacket(handoff.session, 6, readerFor(6, handoffId), handoff.world)).toBe(true);
+        expect(auth).not.toHaveBeenCalled();
+        expect(handoff.disconnected).toBe(true);
+        expect(db.getAccountByLoginId(handoffId)).toBeNull();
+        auth.mockClear();
       }
     } finally { auth.mockRestore(); db.close(); }
   });

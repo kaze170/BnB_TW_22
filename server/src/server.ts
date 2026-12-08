@@ -75,7 +75,7 @@ export class BnbTwV22Server {
           const session = new PlayerSession(
             sessionId,
             role,
-            socket.remoteAddress || "127.0.0.1",
+            socket.remoteAddress || `unknown-${sessionId}`,
             0,
             (bytes: Uint8Array) => {
               try {
@@ -187,6 +187,7 @@ export class BnbTwV22Server {
       undefined,
       undefined,
       { datagramMode: this.config.udpDatagramMode },
+      (uid, addr) => this.world.canClaimUdpUid(uid, addr),
     );
     this.loginUdp = loginUdp;
     await loginUdp.start(this.config.bindHost);
@@ -204,6 +205,7 @@ export class BnbTwV22Server {
       (upd) => this.world.applyUdpMovementSync(upd.senderUid, upd.slotIdx, upd.pixelX, upd.pixelY),
       (addr, slotIdx) => this.world.resolveUdpSenderUidByAddrAndSlot(addr, slotIdx),
       { datagramMode: this.config.udpDatagramMode },
+      (uid, addr) => this.world.canClaimUdpUid(uid, addr),
     );
     this.channelUdp = channelUdp;
     await channelUdp.start(this.config.bindHost);

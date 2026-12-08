@@ -142,7 +142,7 @@ function sendShopLoginResultS2C224(session: PlayerSession, world: WorldState): v
   p224.writeU32(world.assets.stringtableIni.c2sHash);
   p224.writeU32(world.assets.packagemapIni.c2sHash);
   p224.writeStr(world.serverNotice || "歡迎光臨台灣爆爆王商城！");
-  // TW `sub_5CDCD3() == 0` -> directly into `sub_5935DC`:
+  // TW `sub_5CEA88(23) == 0`（perm23 不在台灣啟用集）-> directly into `sub_5935DC`:
   p224.writeU32(equipped.length);
   for (const eq of equipped) {
     p224.writeU8(Math.max(0, Math.min(11, eq.equippedSlot - 1)));
@@ -1226,7 +1226,7 @@ export function handleShopAndSocialPacket(
       return true;
     }
 
-    // C->S 323 (`CLobbyStage::sub_4C7B10` `0x004C7B10` Enter User Market -> `S->C 269 [u8(1)]` `Stage 20`,
+    // C->S 323 (`CLobbyStage::sub_4C77C2` `0x004C77C2`（內含 site `0x004C7B10`）Enter User Market -> `S->C 269 [u8(1)]` `Stage 20`,
     // plus `S->C 282` `0x004BAD83` Unsettled Market Proceeds Summary `[u16 cnt, cnt × u32 shopItemId, u32 totalNetLucci]`):
     case 323: {
       if (!session.primaryAccount) return true;
@@ -1453,8 +1453,14 @@ export function handleShopAndSocialPacket(
     }
 
     // C->S 301:
-    //  - 0-byte `[]`: Close Shop Tunnel Notification (`CShopStageNew`) -> `session.shopTunnelOpen = false`
-    //  - `[str notice]`: Update Guild Notice -> `S->C 244`
+    //  - 0-byte `[]`: Close Shop Tunnel Notification (`CShopStageNew`) -> `session.shopTunnelOpen = false`.
+    //    Sole client build is the ctor3 empty form inside `CLobbyStage::sub_4C99DC`
+    //    (gate `sub_5CDBF2(1)` + `dword_971BE4` per-slot state byte >= 7), i.e.
+    //    real clients send it from the lobby where the flag is already false;
+    //    a crafted shop-side close only affects the sender (safe direction).
+    //  - `[str notice]`: Update Guild Notice -> `S->C 244` (server-only surface:
+    //    NO str-form build exists in CA.exe.c; `updateGuildNotice` requires
+    //    guild membership AND `masterUid === userUid`)
     case 301: {
       if (r.remaining === 0) {
         session.shopTunnelOpen = false;

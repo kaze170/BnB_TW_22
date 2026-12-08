@@ -252,6 +252,8 @@ export interface ActiveMatchState {
   bonusReturnMapId?: number;
   bonusStageAckSlots?: Set<number>;
   nextStageAckSlots?: Set<number>;
+  /** Sessions that already received `S->C 135` game init for this match (first `C->S 111` load handshake). */
+  initSentSessions?: Set<number>;
   /** `CKartComponent` (`0x005016B5` `CGOTileLap` `#616..#623`): `"x,y" -> checkpoint 1..4` */
   kartCheckpointTiles?: Map<string, number>;
   targetLaps?: number;
@@ -263,7 +265,8 @@ export interface ActiveMatchState {
     slotIdx: number;
     p1: number;
     p2: number;
-    objects: Array<{ id: number; state: number }>;
+    /** `sub_50EA21` pairs: `[u8 colX, u8 rowY]` of qualifying grid cells (shuffled, client cap 195). */
+    objects: Array<{ colX: number; rowY: number }>;
   };
   lastPetTrigger?: { slotIdx: number; code: string; arg: number };
   lastResultAck?: { slotIdx: number; uid: number; subCode: number };
@@ -282,6 +285,9 @@ export interface ExchangeOfferItem {
 export interface ExchangeRoomState {
   unlockedSlots: Set<number>;
   confirmedSlots: Set<number>;
+  /** Slots whose offer was submitted (cleared on cancel/reset/execute) — drives
+   *  the CA exchange state byte (sub_558918: 2=editing, 3=one offer, 4=both). */
+  submittedSlots: Set<number>;
   offers: Map<number, { lucci: number; items: ExchangeOfferItem[] }>;
 }
 

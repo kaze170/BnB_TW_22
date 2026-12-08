@@ -369,7 +369,7 @@ export function startRoomMatch(room: RoomModel, world: WorldState): boolean {
     world.broadcastRoom(room, p155);
   }
 
-  // In Bula Territory Capture Mode (`CBulaComponent::sub_4F9765` -> `sub_4F934D` `S->C 178`), seed initial spawn territory!
+  // In Bula Territory Capture Mode (`CBulaComponent::sub_4F9765` -> `sub_4F88AD` `S->C 178`), seed initial spawn territory!
   if (bula && bulaTerritory.size > 0) {
     const entries = [...bulaTerritory.entries()].slice(0, 64);
     const p178 = new PacketWriter(178);
@@ -713,8 +713,10 @@ export function handleRoomPacket(
       // Verified in CA.exe.c (`CPrepareStage::sub_4D2888` `0x004D2888`):
       // S->C 107 `[u8 ((slotIdx << 4) | (ready ? 1 : 0))]` toggles ready bit AND unlocks `*(this + 1988) == 2`!
       // Practice receiver 0x004D0B76 additionally reads u16 when the low
-      // nibble is 0. This one-byte broadcast may be too short if received in
-      // that stage; reachability and the proper response remain unverified.
+      // nibble is 0. Reachability from this handler is confirmed (no gameMode
+      // gate): in practice rooms ready→0 emits the one-byte form and the
+      // receiver's bounds-checked read falls back to u16=0; the proper
+      // response value remains a real-client question (A14).
       const p107 = new PacketWriter(107);
       p107.writeU8(((slot.slotIdx & 0x0f) << 4) | (slot.ready ? 1 : 0));
       world.broadcastRoom(room, p107);
@@ -774,9 +776,17 @@ export function handleRoomPacket(
       return true;
     }
 
-    // C->S 28: Dual-meaning opcode (`0x0059B5A2`):
+    // C->S 28: Dual-meaning opcode (the ONLY client build point is the
+    // icon/guild-mark VERSION report `0x0059B5A2`, triggered by the caller
+    // `0x0059D0D4` when the received version exceeds the local one):
     //  - `6B [u32 itemUid, u16 equipSlot]` with a *real* inventory item => Single Equip/Unequip (`S->C 78`/`262`)
     //  - `6B [u32 guildId, u16 markVer]` for a *non-inventory* guild id => Guild Emblem request -> `S->C 33`
+    //  - anything else is IGNORED: `setEquipState` resets every equipped row
+    //    before applying updates (owner-scoped UPDATE silently matches 0 rows
+    //    for foreign ids), so falling through would wipe the player's equips
+    //    and broadcast the wipe just because a version report used a
+    //    non-guild id. Slots > 12 would wipe the same way (clear runs, the
+    //    scoped UPDATE is skipped), so they are ignored too.
     case 28: {
       if (!session.primaryAccount) return true;
       const itemUid = r.readU32();
@@ -789,6 +799,7 @@ export function handleRoomPacket(
         session.sendPacket(buildGuildEmblemDynI16PacketS2C33(guild.id, guild.mark));
         return true;
       }
+      if (!ownsItem || equipSlot > 12) return true;
       const current = world.db.getEquippedItems(session.primaryAccount.uid);
       const filtered = current
         .filter((it) => it.itemUid !== itemUid && it.equippedSlot !== equipSlot)
@@ -1118,6 +1129,7 @@ export function handleRoomPacket(
 
         exState.offers.set(mySlotIdx, { lucci: offeredLucci, items: parsedOffers });
         exState.confirmedSlots.clear();
+        exState.submittedSlots.add(mySlotIdx);
 
         // S->C 128 (`0x005578FF` + `0x0055D805`): `[u8 slotIdx, u32 lucci, u8 cnt, cnt × [u32 rawId, raw(16) sysTime]]`
         const p128 = new PacketWriter(128);
@@ -1130,9 +1142,12 @@ export function handleRoomPacket(
         }
         world.broadcastRoom(room, p128);
 
-        // S->C 126 (`0x0055C14B` -> `sub_559DCC` case 4 `"ExConfirm"`): `[u8 slotIdx, u8(4), str actorNick]`
+        // S->C 126 (`0x0055C14B` -> state byte via `sub_558918`, then
+        // `sub_559DCC` case 4 `"ExConfirm"`): `[u8 state, u8(4), str actorNick]`.
+        // CA state machine: 2=editing, 3=one offer in, 4=both offers in
+        // (Exchange button 3553 becomes visible only in state 4).
         const p126 = new PacketWriter(126);
-        p126.writeU8(mySlotIdx);
+        p126.writeU8(exState.submittedSlots.size >= 2 ? 4 : 3);
         p126.writeU8(4);
         p126.writeStr(freshAcct.nickname);
         world.broadcastRoom(room, p126);
@@ -1142,6 +1157,7 @@ export function handleRoomPacket(
       // Action 0 / 1: Reset / Cancel Trade Lock
       if (action === ServerExchangeAction.RESET || action === ServerExchangeAction.CANCEL_LOCK) {
         exState.confirmedSlots.clear();
+        exState.submittedSlots.delete(mySlotIdx);
         exState.offers.set(mySlotIdx, { lucci: 0, items: [] });
 
         const p128 = new PacketWriter(128);
@@ -1150,15 +1166,49 @@ export function handleRoomPacket(
         p128.writeU8(0);
         world.broadcastRoom(room, p128);
 
-        const p127 = new PacketWriter(127);
-        p127.writeU8(7); // "ExReset"
-        p127.writeStr(session.primaryAccount.nickname);
-        world.broadcastRoom(room, p127);
+        // State-carrying ExReset: `[u8 state, u8(7), str actorNick]` — CA
+        // case7 shows the toast but never transitions state itself (only
+        // case10 calls sub_558918), so the reset state must ride S->C 126.
+        const p126 = new PacketWriter(126);
+        p126.writeU8(
+          exState.submittedSlots.size === 0 ? 2 : exState.submittedSlots.size === 1 ? 3 : 4,
+        );
+        p126.writeU8(7); // "ExReset"
+        p126.writeStr(session.primaryAccount.nickname);
+        world.broadcastRoom(room, p126);
         return true;
       }
 
-      // Action 2: Press "Exchange" Final Confirmation!
-      if (action === ServerExchangeAction.CONFIRM) {
+      // Action 2: CANCEL — CA control 3554 ("Button Confirm") wears the
+      // `Ex_BtCancel` skin in state 3/4 (sub_558918 case3/case4) and the
+      // Exchange-dialog backout/60s timeout (sub_558278 else-branch) also send
+      // 2; cmd6 `"ExCanceled"` is the matching server notification. Never a
+      // trade confirm — executing on 2 would finalize on a cancel press.
+      if (action === ServerExchangeAction.CANCEL) {
+        exState.confirmedSlots.clear();
+        exState.submittedSlots.delete(mySlotIdx);
+        exState.offers.set(mySlotIdx, { lucci: 0, items: [] });
+
+        const p128 = new PacketWriter(128);
+        p128.writeU8(mySlotIdx);
+        p128.writeU32(0);
+        p128.writeU8(0);
+        world.broadcastRoom(room, p128);
+
+        const p126 = new PacketWriter(126);
+        p126.writeU8(
+          exState.submittedSlots.size === 0 ? 2 : exState.submittedSlots.size === 1 ? 3 : 4,
+        );
+        p126.writeU8(6); // "ExCanceled"
+        p126.writeStr(session.primaryAccount.nickname);
+        world.broadcastRoom(room, p126);
+        return true;
+      }
+
+      // Action 5: FINAL CONFIRM — CA control 3553 "Button Exchange" opens
+      // CExchangeDlg ("Exchange Confirm Dialog"); modal result 3 sends 5
+      // (sub_558278), backout/timeout sends 2 (handled as CANCEL above).
+      if (action === ServerExchangeAction.FINAL_CONFIRM) {
         if (!otherSlot?.user || !otherSess?.primaryAccount) {
           const pErr = new PacketWriter(127);
           pErr.writeU8(13);
@@ -1199,6 +1249,7 @@ export function handleRoomPacket(
         );
 
         exState.confirmedSlots.clear();
+        exState.submittedSlots.clear();
         exState.offers.set(0, { lucci: 0, items: [] });
         exState.offers.set(1, { lucci: 0, items: [] });
 
@@ -1209,6 +1260,28 @@ export function handleRoomPacket(
           world.broadcastRoom(room, buildExchangeErrorNoticePacketS2C34(7));
           return true;
         }
+
+        // S->C 127 case 10 (success): `[u8(10), slot0 offer, slot1 offer]` —
+        // CA case10 (sub_559DCC) re-reads both slots via sub_55D805
+        // (`[u32 lucci, u8 cnt, cnt × [u32 rawId, raw(16)]]` per slot), opens
+        // CExchangeSuccessDlg and forces state2 (sub_558918). Without it the
+        // real client never shows the success dialog and stays in state 4.
+        const writeOfferWire = (
+          w: PacketWriter,
+          off: { lucci: number; items: ExchangeOfferItem[] },
+        ): void => {
+          w.writeU32(off.lucci);
+          w.writeU8(off.items.length);
+          for (const it of off.items) {
+            w.writeU32(it.rawId);
+            w.writeRaw(it.sysTime);
+          }
+        };
+        const pSuccess = new PacketWriter(127);
+        pSuccess.writeU8(10);
+        writeOfferWire(pSuccess, offer0);
+        writeOfferWire(pSuccess, offer1);
+        world.broadcastRoom(room, pSuccess);
 
         // Clear both visual trade trays (`S->C 128`)
         for (const sIdx of [0, 1]) {

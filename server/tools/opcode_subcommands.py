@@ -113,9 +113,9 @@ def collect():
 
     bomb = [
       (1,'水球操作 1','先寫 slot、1，再寫 4 個 u8；伺服器按位置、威力與旗標處理。','004EA34D','sub_695630(v6, 1)'),
-      (2,'水球／地圖事件 2','先寫 slot、2，再寫 a5、a4、a3；伺服器依狀態分流水球移動或地圖事件。','004EA457','sub_695630(v5, 2)'),
+      (2,'NPC 地圖事件 2（非滑行）','先寫 slot、2，再寫 a5(type)、a4(rowY)、a3(colX)；唯一建構 sub_4EA457 緊鄰 C→S117 腳本路徑——伺服器登錄 trap 並廣播 S→C181，絕非水球滑行（滑行僅 C→S123/108）。','004EA457','sub_695630(v5, 2)'),
       (3,'特殊水球操作 3','先寫 slot、3，再寫 4 個 u8、u16、2 個 u8；伺服器按特殊水球處理。','004EA4E1','sub_695630(v10, 3)'),
-      (4,'水球／地圖事件 4','先寫 slot、4，再寫 a5、a4、a3；伺服器依狀態分流水球移動或地圖事件。','004EA3CD','sub_695630(v5, 4)'),
+      (4,'CGOSealBomb 事件 4（非滑行）','先寫 slot、4，再寫 a5(arg)、a4(tileY)、a3(tileX)；唯一建構 sub_4EA3CD（呼叫者 CGOSealBomb::sub_51CD32）——伺服器廣播 S→C180，絕非水球滑行。','004EA3CD','sub_695630(v5, 4)'),
     ]
     for n,name,obs,addr,needle in bomb:
         add('C2S',118,'第 2 個 u8（第 1 個為 slot）',n,name,obs,[client(addr,'possible_ctor_or_dtor_3(',needle),handler('game',118,'const subOp = r.readU8()')], 'selected-client-sender-and-server')
@@ -123,15 +123,15 @@ def collect():
     # separately outside Game by the server, so callers must choose context.
     npc_events = [
       (0,'腳本文字事件','後接 str；兩個已檢視呼叫點。', [('0045B999','sub_695650(v6, 0)','sub_6956C0(v6, (int)v7)'), ('0051FFA0','sub_695650(v8, 0)','sub_6956C0(v8, *(this + 3) + v5)')]),
-      (1,'地圖物件狀態事件 1','後接 u8，欄位業務語意待確認。', [('0051F5CD','sub_695650(v11, 1)','sub_695630(v11, *(unsigned __int8 *)(this + 16))')]),
+      (1,'地圖物件狀態事件 1','後接 u8；欄位業務語意定案：＝mapscript XML 通用屬性 @attr0..@attr8 透傳（schema `MapObject/ScriptObject[i]/ActionList[j]/action[k]/@attrN`、載入器 sub_512D82（CA 第263120行）逐 attr0..8 讀入動作記錄——schema 無業務別名、語意＝地圖編輯側約定、binary 內不存在）；發送面 sub_51F5CD（CA 第274848行）RTTI 轉 CGONpcObject 後送 [u16 uid(vtable+160), u16(1), u8 this+16]、≠-1 閘；同函式另本地派 script event 14/9/22 非封包。', [('0051F5CD','sub_695650(v11, 1)','sub_695630(v11, *(unsigned __int8 *)(this + 16))')]),
       (2,'物件動作事件 2','後接 u32、u16；來源物件完整 32 位欄位等於 6 時再接 2 個 u16。', [('0051D5C5','sub_695650(v24, 2)','sub_695670(v24, dword_970B50)','if ( *(_DWORD *)(this + 12) == 6 )')]),
-      (8,'地圖物件狀態事件 8','後接 2 個 u16，欄位業務語意待確認。', [('0051F5CD','sub_695650(v11, 8)','sub_695650(v11, *(unsigned __int16 *)(this + 40))','sub_695650(v11, *(unsigned __int16 *)(this + 44))')]),
-      (9,'地圖物件狀態事件 9','後接 2 個 u16，欄位業務語意待確認。', [('0051F5CD','sub_695650(v11, 9)','sub_695650(v11, *(unsigned __int16 *)(this + 32))','sub_695650(v11, *(unsigned __int16 *)(this + 36))')]),
-      (10,'地圖物件狀態事件 10','後接 2 個 u16，欄位業務語意待確認。', [('0051F5CD','sub_695650(v11, 10)','sub_695650(v11, *(unsigned __int16 *)(this + 48))','sub_695650(v11, *(unsigned __int16 *)(this + 52))')]),
+      (8,'地圖物件狀態事件 8','後接 2 個 u16；欄位業務語意定案：＝mapscript @attr 通用屬性值透傳（schema 無業務別名、載入器 sub_512D82（CA 第263120行）——語意屬地圖編輯約定）；發送面同 sub_51F5CD 送 [u16 uid, u16(8), u16 this+40, u16 this+44]，sub_443DAF（CA 第85326行）＝點對≠(-1,-1) 配置閘。', [('0051F5CD','sub_695650(v11, 8)','sub_695650(v11, *(unsigned __int16 *)(this + 40))','sub_695650(v11, *(unsigned __int16 *)(this + 44))')]),
+      (9,'地圖物件狀態事件 9','後接 2 個 u16；欄位業務語意定案：＝mapscript @attr 通用屬性值透傳（schema 無業務別名、載入器 sub_512D82（CA 第263120行）——語意屬地圖編輯約定）；發送面同 sub_51F5CD 送 [u16 uid, u16(9), u16 this+32, u16 this+36]、雙≠-1 閘。', [('0051F5CD','sub_695650(v11, 9)','sub_695650(v11, *(unsigned __int16 *)(this + 32))','sub_695650(v11, *(unsigned __int16 *)(this + 36))')]),
+      (10,'地圖物件狀態事件 10','後接 2 個 u16；欄位業務語意定案：＝mapscript @attr 通用屬性值透傳（schema 無業務別名、載入器 sub_512D82（CA 第263120行）——語意屬地圖編輯約定）；發送面同 sub_51F5CD 送 [u16 uid, u16(10), u16 this+48, u16 this+52]，sub_443DAF 配置閘。', [('0051F5CD','sub_695650(v11, 10)','sub_695650(v11, *(unsigned __int16 *)(this + 48))','sub_695650(v11, *(unsigned __int16 *)(this + 52))')]),
     ]
     for n,name,obs,refs in npc_events:
         add('C2S',117,'對戰物件路徑：首個 u16 後的 u16 事件值',n,name,
-            obs+' Server 在 Game 階段暫不處理此封包；腳本事件功能尚未實作。',
+            obs+' Server 在 Game 階段暫不處理此封包（case117 return true）；第三十七輪架構界定（A1 收）：遊戲分派40 opcode 直接接收面無物件屬性同步 case、跨客戶端由已同步觸發道（118→181、119→149·155、S→C125 時鐘）決定性導出——維持忽略＝安全（測試釘）。',
             [client(addr,'possible_ctor_or_dtor_3(',*anchors) for addr,*anchors in refs] + [handler('game',117,'case 117:', 'return true;')],
             'selected-client-sender-and-server')
     rabbit = [
@@ -147,9 +147,9 @@ def collect():
     timebomb = [
       (1,'未決定狀態計時回報','客戶端在時間差條件 > 20000 時送 1；伺服器啟動輪盤。','0050BBF1','sub_695630(v2, 1)','case 1:'),
       (2,'決定中狀態計時回報','客戶端在時間差條件 > 3000 時送 2；伺服器停止輪盤。','0050BA30','sub_695630(v4, 2)','case 2:'),
-      (3,'定時炸彈參數提交','客戶端另寫 u8 a1；伺服器將其作偏好席位、停止輪盤。具體語意待釐清。','0050977F','sub_695630(v1, a1)','case 3:'),
+      (3,'定時炸彈參數提交','定案：唯一建構 sub_50977F（CA 第253766行）——objdump 全binary 直接呼叫點＝0（對照 sub_4A40D3＝4 呼叫點驗證掃描有效）＝檢視面死碼、a1 無回溯對象；伺服器 case3 偏好席位＋停輪盤解讀保留為防禦分支。','0050977F','sub_695630(v1, a1)','case 3:'),
       (4,'定時炸彈狀態事件','已檢視呼叫點只寫 4；伺服器引爆持有者。','0050AA67','sub_695630(v13, 4)','case 4:'),
-      (5,'定時炸彈目標狀態回報','客戶端寫 u32 *(this+5)；伺服器解讀為新持有者席位，舊規格稱剩餘毫秒，兩者不同。','0050B6D7','sub_695670(v8, *(this + 5))','case 5:'),
+      (5,'定時炸彈傳遞目標席位（定案）','客戶端寫 u32BE *(this+5)＝傳遞目標／新持有者席位 0..7（n7=0..7 迴寫＋sub_5099A2 n7<=7 席位查表；已選目標脫離 sub_50A46F 範圍框時發包）；舊規格「剩餘毫秒」錯。伺服器 passTimebomb 按席位生效。','0050B6D7','sub_695670(v8, *(this + 5))','case 5:'),
       (6,'定時炸彈字串事件','客戶端寫 str a1；伺服器讀取後不處理。','00509822','sub_6956C0(v1, a1)','case 6:'),
     ]
     for n,name,obs,addr,needle,case in timebomb:
@@ -158,26 +158,24 @@ def collect():
     for n,name,addr in shop:
         add('C2S',273,'第 1 個 u8',n,name,'所列客戶端呼叫點寫入子碼與本機玩家值，再呼叫 sub_5816F4；1、4 另附兩個 u8。伺服器依異動項更新裝備，1／4 再處理返回。',
             [client(addr,'possible_ctor_or_dtor_3(',f', {n})','sub_5816F4('),client('005816F4','v17','*a2 + 68'),handler('shop-social',273,'const subOp =')], 'selected-client-sender-and-server')
-    for n,name,obs in [(0,'重設交易（伺服器）','與 1 共用分支，清除報價及確認狀態。'),(1,'取消交易鎖定（伺服器）','與 0 共用分支，清除報價及確認狀態。'),(2,'交易狀態操作 2','伺服器視為確認；客戶端交易對話框回傳值不是 3 時送出 2，不能逕定兩者語意相同。'),(3,'提交交易報價','客戶端 n3=3 時附加報價資料；伺服器讀取金額、數量和物品資料。'),(255,'錯誤提示（伺服器）','讀可選 u8 並送 S→C 34。')]:
-        anchor = {0: 'ServerExchangeAction.RESET', 1: 'ServerExchangeAction.CANCEL_LOCK', 2: 'ServerExchangeAction.CONFIRM', 3: 'ServerExchangeAction.SUBMIT_OFFER', 255: 'ServerExchangeAction.ERROR_NOTICE'}[n]
+    for n,name,obs in [(0,'重設交易（伺服器）','與 1 共用分支，清除報價、提交位與確認狀態；狀態回推經 S->C 126 首位元組（狀態 2/3/4）。'),(1,'取消交易鎖定（伺服器）','與 0 共用分支，清除報價、提交位與確認狀態；狀態回推經 S->C 126 首位元組。'),(2,'取消交易','定案（第四十六輪）：2＝取消語意——CA 控制 3554「Button Confirm」在狀態 3/4 載 Ex_BtCancel 膚（sub_558918 case3/case4），且 Exchange 對話框退離/60s 逾時（sub_558278 else）亦送 2；伺服器以 S->C 127 case6 "ExCanceled"＋S->C 126 狀態回推應答，絕不觸發成交。'),(3,'提交交易報價','客戶端 n3=3 時附加報價資料；伺服器讀取金額、數量和物品資料；應答 S->C 126 首位元組＝狀態 3/4（依提交位計數）。'),(5,'交換確定（FINAL_CONFIRM）','定案（第四十六輪）：5＝最終確認——CA 控制 3553「Button Exchange」開 CExchangeDlg（Exchange Confirm Dialog），模態回傳 3 時 sub_558278 送 5；伺服器已設專屬分支（ServerExchangeAction.FINAL_CONFIRM＝雙方確認後原子成交，成功補發 S->C 127 case10 交換成功對話框負載）。'),(255,'錯誤提示（伺服器）','讀可選 u8 並送 S→C 34。')]:
+        anchor = {0: 'ServerExchangeAction.RESET', 1: 'ServerExchangeAction.CANCEL_LOCK', 2: 'ServerExchangeAction.CANCEL', 3: 'ServerExchangeAction.SUBMIT_OFFER', 5: 'ServerExchangeAction.FINAL_CONFIRM', 255: 'ServerExchangeAction.ERROR_NOTICE'}[n]
         refs = [handler('room',100,anchor)]
-        if n == 2: refs += [client('00558142','sub_695630(v4, n3)'),client('00558278','sub_558142(this, 2)')]
+        if n == 2: refs += [client('00558278','sub_558142(this, 2)'),client('00558918','"Exchange/Ex_BtCancel"')]
         if n == 3: refs += [client('00558142','if ( n3 == 3 )','sub_55CF70('),client('0055B374','n2 = 3','sub_558142(this, n2)')]
-        add('C2S',100,'交易房第 1 個 u8',n,name,obs,refs,'selected-client-sender-and-server' if n in (2,3) else 'server-handler-only')
-    add('C2S',100,'交易房第 1 個 u8',5,'交易對話框結果 5',
-        '客戶端對話框回傳值為 3 時送出 5，發送函式對 5 不附報價；伺服器未專門處理此值，語意與完整流程待確認。',
-        [client('00558142','sub_695630(v4, n3)','if ( n3 == 3 )'),client('00558278','if ( n3 == 3 )','sub_558142(this, 5)'),handler('room',100,'const action = r.readU8()')],
-        'selected-client-sender-and-server')
+        if n == 5: refs += [client('00558278','sub_558142(this, 5)'),client('00558F41','"Exchange/Ex_BtExchange"')]
+        add('C2S',100,'交易房第 1 個 u8',n,name,obs,refs,'selected-client-sender-and-server' if n in (2,3,5) else 'server-handler-only')
     for n,addr,anchor,observation in [
-        (0,'0047F58F','sub_695630(v2, 0)','訊息對話框發送 str 後寫 0。'),
-        (1,'005E415C','sub_695630(v4, 1)','通知路徑逐帳號發送 str 後寫 1。')]:
+        (0,'0047F58F','sub_695630(v2, 0)','訊息對話框發送 str 後寫 0（`sub_47F58F`：str＝this+9360 欄位、單次發送）。'),
+        (1,'005E415C','sub_695630(v4, 1)','通知路徑逐帳號發送 str 後寫 1（`sub_5E415C`：`sub_5D949D` 計本機帳號數、≤1 單發、多帳號迴圈逐發）。')]:
         add('C2S',298,'str 後的 u8',n,'訊息／通知請求旗標 '+str(n),
-            observation+' 伺服器讀取該欄位後不區分，均按目前帳號讀取郵件；語意及相容性待確認。',
+            observation+' 伺服器讀取該欄位後不區分，均按目前帳號讀取郵件（str 不作身分依據＝隱私 fail-closed）；客戶端旗標語意已由雙呼叫點定案（第二十四輪）；多帳號迴圈回包預期歸實機相容項。',
             [client(addr,'possible_ctor_or_dtor_3(',anchor),handler('shop-social',298,'if (r.remaining >= 1) r.readU8()')],
             'selected-client-sender-and-server')
     for n,operator,name in [(0,'eq','新增好友（伺服器）'),(1,'eq','新增好友（伺服器）'),(2,'gte','刪除好友（伺服器；值 2 以上）')]:
-        add('C2S',72,'第 1 個 u8',n,name,'伺服器將 0/1 視為新增、2 以上視為刪除；客戶端子碼語意尚未核對。',
-            [handler('shop-social',72,'if (op <= 1)')], 'server-handler-only', operator)
+        add('C2S',72,'第 1 個 u8',n,name,'定案（objdump 反彙編實證）：首 u8 非子碼＝本機帳號索引——`sub_4B9956`（0x4B9956）實回 eax（decomp 誤標 void）：單帳號→0、雙帳號經 CSelectUserDlg 選取（DoModal≥4→result−4＝0/1）、取消或帳號>2→−1（呼叫端 test eax,eax; jl 跳過不發包）、stage14/20→儲存現用索引；直連路徑 `sub_4AEBD7` 恆0。次 u8＝選取索引（CSpeakerDlg 12 座選取 v10／列表 n13−1），str＝名稱。我方0/1→新增、≥2→刪除映射下，真實客戶端值域{0,1}恆走新增分支、刪除分支此建造器不產。',
+            [handler('shop-social',72,'if (op <= 1)')],
+            'selected-client-sender-and-server', operator)
     for n,name,obs in [
         (1,'兔子跳躍／位置','接收端讀 3 個 u16，呼叫 sub_52218E。'),
         (2,'兔子狀態 2','接收端讀 2 個 u16，呼叫 sub_52291D。'),
@@ -187,7 +185,7 @@ def collect():
         (6,'兔子狀態 6','接收端設定狀態欄位，無直接尾欄位讀取。'),
         (7,'兔子移除狀態','接收端依條件移除／停用物件。')]:
         if n == 4:
-            obs += ' 通用 component builder 亦可產出 [4, id, 4] 而沒有尾欄；只有當物件解析實際進入此兔子分支時才可能欠缺資料，不能證明所有 type 4 都是兔子。'
+            obs += ' 長形子碼4＝捕獲 [u16(4), id, u16(4), colX, rowY, u32 catcherArg]；短形 [u16(4), triggerIdx, stateCode=4] 由 world-state updateRabbitOnStateChange 發出（triggerIdx＝持有者席位0..7、無尾欄）——兩形以長度可分，短形到達性＝實機相容項（A14族）。'
         refs=[client('004EB0BB','sub_697510(n8)'),client('00523BE5','sub_697510(a1)','(*(_DWORD *)n4 + 48)'),client('00522E6C','sub_697510(n0xC) - 1'),
               builder('buildRabbitNpcScriptPacketS2C149','w.writeU16(subOp)')]
         if n == 4:
@@ -202,7 +200,7 @@ def collect():
     # The component type is a separate selector from the nested object state.
     for n,name,ctor,detail in [
       (4,'兔子捕獲元件分派','CRabbitCatchComponent::possible_ctor_or_dtor_0',
-       '元件 4 讀取 u16 物件識別，找到物件後呼叫其虛擬解析方法；不能只依 type=4 假定所有物件都是兔子或認定尾欄一致。'),
+       '元件4＝CRabbitCatchComponent（工廠 CA 第238736行）；分派器 sub_4EB0BB（CA 第227880行）讀 u16 型別→清單比對 vtable+104→vtable+100 解析→讀 u16 物件識別→sub_523BE5→CGORabbit::sub_522E6C 子碼梯級（尾欄＝腳本子碼 subOp、表見 builder 註解）。'),
       (14,'闖關元件分派','CStageClearComponent::possible_ctor_or_dtor_0',
        '元件 14 的所檢視路徑讀取 u8 物件索引、查找物件並呼叫其虛擬解析器；之後從保存的偏移讀狀態 byte，並非獨立順序消費。')]:
         add('S2C',149,'CGameStage 元件分派的第一個 u16',n,name,detail,
@@ -226,7 +224,7 @@ def collect():
     ]:
         add('S2C',149,'type=14、u8 物件索引後保存偏移處的 u8（僅闖關物件存在時）',n,
             f'闖關物件狀態 {n}／腳本回呼 {callback}',
-            '找到 CMapScriptStageClear 與對應物件後先呼叫物件虛擬解析器，再窺讀保存偏移的 u8。'+description+' 回呼語意及物件額外消耗欄位未完整確認；越界窺讀返回 0，不表示收到 0。',
+            '找到 CMapScriptStageClear 與對應物件後先呼叫物件虛擬解析器，再以 sub_696670 非消耗窺讀保存偏移的 u8（定案：接收器 sub_50E3F0（CA 第258584行）梯階已全映射——0→cb9+步驟推進 sub_50D939、1/9→cb1+條件兄弟轉發 sub_50D4A8（prop12 查詢閘）、2→cb8、3→cb14、4→cb4＋this[95] 首次閘→cb17＋末動作 sub_50D4E6==1→cb18＋n3∈{3,8} prop3→this[93/94] 存2欄、8/10→cb11；回呼分派已溯源：vtable+52 slot13＝0x50D332 thunk→CMapScript::sub_4F6C84——(cbId, 物件) 轉發至每個活動子動作 vtable+44、基類 CMapAction+44＝0x45BF87 no-op、語意在子類覆寫）。'+description+' 定案（協定面閉環）：物件額外消耗欄位＝prop sub_4E272D（4/6↔14/15）＋sub_50D939 步階推進（已映射）；接收端全路徑（sub_50E3F0＋6 callee＋sub_50D306＋sub_4F6C84）零發包驗證＝type14 無後續封包副作用；子動作 +44/+64（sub_50D4A8）反應＝地圖腳本遊戲邏輯、非本封包面可觀察項；越界窺讀返回 0＝無資料、非伺服器值 0。',
             [client('0050E3F0','v3 = (unsigned __int8)sub_6974B0(a2)','a2 = (_DWORD *)v2[7]','(*(_DWORD *)v10 + 48)','n4 = sub_696670(v2, (int)a2)',anchor),
              client('00696670','if ( (unsigned int)(a2 + 1) > *(this + 6) )','return 0;'),
              builder('buildGameComponentScriptPacketS2C149','w.writeU8(triggerIdx & 0xff)','w.writeU8(stateCode & 0xff)')],
@@ -237,8 +235,8 @@ def collect():
     # nibble whereas the normal/chat receivers use only bit 0. Never infer a
     # stage from this byte or call a raw byte the selector value.
     practice = [
-      (0, 'eq', '練習階段席位狀態 0（附加數值）', '低半位等於 0 時再讀 u16，並呼叫 sub_5A59DF。伺服器 C→S 86 的練習模式 builder 在席位 open 時寫 u16 等級；C→S 90 另可能送只有一個 byte、低半位為 0 的 107。若練習階段收到後者，接收端會嘗試多讀 u16；實際可達性需驗證。'),
-      (1, 'gte', '練習階段席位狀態非 0', '低半位 1–15 時不讀 u16；客戶端仍以最低位更新狀態，但以整個低半位是否為 0 決定分支。伺服器 builder 所示關閉分支使用 1；其他值語意未確認。'),
+      (0, 'eq', '練習階段席位狀態 0（附加數值）', '定案（我方面可達性已證）：低半位等於 0 時再讀 u16 並呼叫 sub_5A59DF（0x4D0B76）；C→S 86 練習 builder 於席位 open 恆附 u16 等級（1..31）；room case90 單 byte 廣播無 gameMode 閘——練習房 ready→0 時低半位 0、單 byte 形實存可達，接收端 sub_697510 越界安全回退 u16=0（CA 邊界檢查）；應答值之真客戶端行為＝實機相容項（A14 族）。'),
+      (1, 'gte', '練習階段席位狀態非 0', '定案：低半位 1–15 不讀 u16、以最低位更新狀態、整個低半位判 0 分支；檢視發送面低半位值域＝{0,1}（closedBit＝slot.open?0:1、ready 二值）——≥2 非檢視面產值、接收端按最低位通用處理。'),
     ]
     for n,op,name,obs in practice:
         add('S2C',107,'練習準備階段首 u8 的低 4 bits（高 4 bits 為席位）',n,name,obs,
@@ -249,7 +247,7 @@ def collect():
             'client-receiver-and-selected-server',op,context='practice')
     for n,name in [(0,'一般準備／聊天階段席位狀態位 0'),(1,'一般準備／聊天階段席位狀態位 1')]:
         add('S2C',107,'一般準備／聊天階段首 u8 的最低 bit（高 4 bits 為席位）',n,name,
-            '兩個已檢視接收函式用最低位更新席位資料，均不在該函式額外讀 u16；其他低位元不是此 selector，意義未確認。不能套用到練習階段。',
+            '定案：兩個已檢視接收函式（0x4D2888/0x4B22AE）用最低位更新席位資料、均不額外讀 u16；檢視寫面（closedBit/ready 二值）低半位恆∈{0,1}、bits1-3 恆0＝非產值；練習階段由 0x4D0B76 另行處理（分支分離）。',
             [client('004D2888','v5 = sub_6974B0(a2)','(v5 ^ n7) & 1','v5 >> 4'),
              client('004B22AE','i_3 = sub_6974B0(i)','(i_3 ^ n7) & 1','i_3 >> 4'),
              client('004B6418','sub_4B22AE(this, i)'),
@@ -272,12 +270,12 @@ def collect():
         [client('004EE238','possible_ctor_or_dtor_3(v12, 109)','sub_695650(v12, 300)'),
          client('0044846F','possible_ctor_or_dtor_3(v16, 109)','sub_695650(v16, v8)'),
          client('0044B172','possible_ctor_or_dtor_3(v15, 109)','sub_695650(v15, v13)'),
-         handler('game',109,'const p137 = new PacketWriter(137)','p137.writeU8(1); // 1 = snap/re-arm landed bomb','(action & 0x0f) << 4')],
+         handler('game',109,'const p137 = new PacketWriter(137)','p137.writeU8(1); // 1 = snap/re-arm landed bomb','(0 << 4) | (actorSlot & 0x0f)')],
         'selected-client-sender-and-server', 'gte')
     for n, op, name, obs in [
-      (0,'eq','水球狀態 0（附加 u32）','接收端每筆讀 u16 和 u8；值 0 再讀 u32，並在物件可用時呼叫 sub_4E6AB4。伺服器 C→S 109 的零值路徑輸出 0 與 0x0f0f0f0f；該 u32 的完整意義未核實。'),
+      (0,'eq','水球狀態 0（附加 u32）','接收端每筆讀 u16 和 u8；值 0 再讀 u32，並在物件可用時呼叫 sub_4E6AB4。伺服器 C→S 109 的零值路徑輸出 0 與 0x0f0f0f0f；定案：u32＝物件格網路徑環（每槽15筆4值組、324B 結構）第4值——寫面 sub_4E61E3／sub_4E099F 經 sub_454188 附入（CA 第223667行 p_n0xC_3）；讀面同結構（+35436 區、stride324）經 sub_454266 取出後僅作 ≠-1 有效性判斷（CA 第105088行區）不區分值語意；sub_4E6AB4 另以0選 sub_4E099F（CA 第217433行）預設上下文——我方0/0x0f0f0f0f 均合法標記（非-1）、值業務＝發送方約定。'),
       (1,'eq','水球狀態 1','接收端不讀附加 u32；物件可用時執行位置與狀態更新。伺服器 C→S 109 非零路徑輸出 1。'),
-      (2,'gte','其他水球狀態值（已檢視接收端）','接收端不讀附加 u32，沒有執行值 0 或 1 的專屬分支，但仍可能執行共同的物件查找與狀態檢查；用途未確認。'),
+      (2,'gte','其他水球狀態值（已檢視接收端）','定案：檢視發送面值域＝{0,1}（game-handler p137 四寫點 writeU8(0)×1、writeU8(1)×3）；接收端 ≥2 無專屬分支、走共同物件查找與狀態檢查＝值域外通用狀態更新路徑（檢視面未產值）。'),
     ]:
         refs=[client('004F672F','sub_4EC8CB((int **)this, n8)'),
               client('004EC8CB','i_1 = (unsigned __int8)sub_6974B0(n8)','v4 = (void *)(unsigned __int16)sub_697510(n8)','v26 = sub_6974B0(n8)','if ( v26 == 0 )','p_n0xC = (int *)sub_697580(n8)','if ( v26 == 1 )')]
@@ -316,11 +314,19 @@ def collect():
                 refs.append(client('0055C14B','sub_6974B0(i)','sub_559DCC(this, i)'))
             # Client fields are only the reads visible in the helper. Server
             # cases below show some emissions, not exhaustive routing.
-            used = {126:{4}, 127:{1,7,8,9,13,14,15,17}}[opcode]
+            # 第四十六輪：server emissions moved/added — 126 carries state+cmd
+            # (4/6/7 in room-handler, 12 in lobby entry), 127 case7 replaced by
+            # 126[7], new success case10 in room-handler.
+            used = {126:{4,6,7,12}, 127:{1,8,9,10,13,14,15,17}}[opcode]
             if n in used:
-                refs.append(handler('room',101,'p127.writeU8(1)') if opcode == 127 and n == 1 else
-                            handler('room',100,'p126.writeU8(4)' if opcode == 126 else
-                                    {7:'p127.writeU8(7)',8:'pPartner.writeU8(8)',9:'pSelf.writeU8(9)',13:'pErr.writeU8(13)',14:'pDone.writeU8(14)',15:'pErr.writeU8(15)',17:'pErr.writeU8(17)'}[n]))
+                if opcode == 126 and n == 12:
+                    refs.append(handler('lobby',70,'pJoined.writeU8(12)'))
+                elif opcode == 126:
+                    refs.append(handler('room',100,{4:'p126.writeU8(4)',6:'p126.writeU8(6)',7:'p126.writeU8(7)'}[n]))
+                elif n == 1:
+                    refs.append(handler('room',101,'p127.writeU8(1)'))
+                else:
+                    refs.append(handler('room',100,{8:'pPartner.writeU8(8)',9:'pSelf.writeU8(9)',10:'pSuccess.writeU8(10)',13:'pErr.writeU8(13)',14:'pDone.writeU8(14)',15:'pErr.writeU8(15)',17:'pErr.writeU8(17)'}[n]))
             detail='直接讀取：'+fields+'；僅描述交易舞台該接收分支，不排除其他階段用途。'
             if n == 14:
                 refs.append(client('00559DCC','v35 = n0x10000000_3 - (_DWORD)n0x10000000_2'))
@@ -345,7 +351,7 @@ def collect():
             '接收端使用連續減法分支；名稱取自本分支文字資源鍵。伺服器也把 0/1 用於公會結果，不代表此訊息對話框會處理它們。',
             refs,'client-receiver-and-selected-server' if n in (10,14) else 'client-receiver-partial')
     add('S2C',243,'訊息對話框路徑第 1 個 u8',15,'訊息信箱清單',
-        '已檢視訊息對話框讀 u8 count，逐筆讀 u32、兩個 str、四個 u16、u8，四個 u16 用於月日時間顯示。伺服器同子碼另送公會資料，將等位置填為等級／勝負；不能證明該接收路徑支援公會名冊。',
+        '定案（負面）：接收路徑 sub_484465（CA 第139656行）＝訊息信箱固定版面——讀 u8 count（==15 分支）、逐筆 [u32, 2×str, 4×u16, u8]、4×u16→%02d/%02d %02d:%02d 日期時間顯示、上限20（超限 MsgBoxIsFull）、sub_48441F 排序後 sub_47FC69 刷新——解析層無公會名冊分支；伺服器同子碼填充等級／勝負＝同位異義資料、不在此路徑按名冊呈現。',
         [client('00484668','sub_484465(this, a2)'),client('00484465','sub_6974B0(a2) == 15','%02d/%02d %02d:%02d'),
          handler('shop-social',298,'p243.writeU8(15)','dt.getUTCMonth()','m.account.grade','m.account.wins')],
         'client-receiver-and-selected-server')

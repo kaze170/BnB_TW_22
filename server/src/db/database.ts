@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import type {
   AccountModel,
   CouponRecord,
@@ -13,10 +14,60 @@ import type {
   UserItem,
 } from "../models/types.ts";
 
+// Passwords are stored as per-account random salt + scrypt (memory-hard).
+// scryptSync keeps the synchronous database/handler path: Bun.password's
+// argon2id helpers return Promises, which would force the whole packet
+// router async. Legacy rows used one global salt prefix with fast SHA-256;
+// they still verify (timing-safe) and are transparently re-hashed to the
+// new format on the next successful login.
+const LEGACY_PASSWORD_PREFIX = "BnB_TW_V22_Salt:";
+const SCRYPT_N = 8192;
+const SCRYPT_R = 8;
+const SCRYPT_P = 1;
+
 function hashPassword(pw: string): string {
+  const salt = randomBytes(16);
+  const derived = scryptSync(pw, salt, 32, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString("hex")}$${derived.toString("hex")}`;
+}
+
+function hashPasswordLegacy(pw: string): string {
   const hasher = new Bun.CryptoHasher("sha256");
-  hasher.update("BnB_TW_V22_Salt:" + pw);
+  hasher.update(LEGACY_PASSWORD_PREFIX + pw);
   return hasher.digest("hex");
+}
+
+function verifyPassword(pw: string, stored: string): boolean {
+  if (stored.startsWith("scrypt$")) {
+    const parts = stored.split("$");
+    if (parts.length !== 6) return false;
+    const n = Number(parts[1]);
+    const r = Number(parts[2]);
+    const p = Number(parts[3]);
+    const saltHex = parts[4]!;
+    const hashHex = parts[5]!;
+    // Bound the parsed parameters (defence against a tampered row): power-of-two
+    // N within [1024, 16384], r <= 16, p <= 4, fixed salt/hash lengths.
+    if (!Number.isInteger(n) || n < 1024 || n > 16384 || (n & (n - 1)) !== 0) return false;
+    if (!Number.isInteger(r) || r < 1 || r > 16 || !Number.isInteger(p) || p < 1 || p > 4) return false;
+    if (!/^[0-9a-f]{32}$/i.test(saltHex) || !/^[0-9a-f]{64}$/i.test(hashHex)) return false;
+    try {
+      const derived = scryptSync(pw, Buffer.from(saltHex, "hex"), 32, {
+        N: n,
+        r,
+        p,
+        maxmem: 128 * n * r + 16 * 1024 * 1024,
+      });
+      return timingSafeEqual(derived, Buffer.from(hashHex, "hex"));
+    } catch {
+      return false;
+    }
+  }
+  if (/^[0-9a-f]{64}$/i.test(stored)) {
+    return timingSafeEqual(Buffer.from(hashPasswordLegacy(pw), "hex"), Buffer.from(stored, "hex"));
+  }
+  // Unknown/foreign format fails closed.
+  return false;
 }
 
 export class GameDatabase {
@@ -453,11 +504,14 @@ export class GameDatabase {
     if (!cleanId) return { status: 2 };
 
     const existing = this.getAccountByLoginId(cleanId);
-    const pwHash = hashPassword(password);
     const nowSec = Math.floor(Date.now() / 1000);
 
     if (!existing) {
-      if (!autoRegister) return { status: 2 };
+      // Auto-account creation requires an explicit password: an empty one
+      // would mint a wide-open account (anyone knowing the loginId could
+      // then sign in with ""). Reject exactly like an unknown account.
+      if (!autoRegister || !password) return { status: 2 };
+      const pwHash = hashPassword(password);
       this.db
         .prepare(`
           INSERT INTO accounts (login_id, nickname, password_hash, sex, level, grade, exp, lucci, cash, bonus_pt)
@@ -477,17 +531,27 @@ export class GameDatabase {
     if (existing.bannedUntil > nowSec) {
       return { status: 4 };
     }
-    if (existing.passwordHash !== pwHash) {
+    if (!verifyPassword(password, existing.passwordHash)) {
       return { status: 1 };
+    }
+    if (!existing.passwordHash.startsWith("scrypt$")) {
+      // Transparent upgrade of legacy global-salt SHA-256 rows on the first
+      // successful login with the correct password.
+      this.db
+        .prepare("UPDATE accounts SET password_hash = ? WHERE uid = ?")
+        .run(hashPassword(password), existing.uid);
     }
     return { status: 0, account: existing };
   }
 
   /**
    * Resolve the legacy channel handoff accounts as one database transaction.
-   * This deliberately preserves the existing lookup/auto-registration behavior;
-   * it does NOT authenticate the handoff. A missing, actively banned or
-   * duplicate account rolls back all account and starter-item writes.
+   * The C->S 6 handler no longer calls this (initial handoff admission now
+   * verifies issued session tokens and never auto-creates); the function is
+   * retained for database-layer tests that pin its lookup/auto-registration
+   * and rollback behavior. It does NOT authenticate a handoff. A missing,
+   * actively banned or duplicate account rolls back all account and
+   * starter-item writes.
    */
   public resolveChannelHandoffAccounts(userIds: string[], autoRegister: boolean): AccountModel[] | null {
     if (userIds.length < 1 || userIds.length > 2) return null;
@@ -523,14 +587,14 @@ export class GameDatabase {
     starterCodes: string[] = ["needle", "shield"],
   ): { status: 0 | 1 | 2; account?: AccountModel } {
     const cleanId = loginId.trim();
-    if (!cleanId || cleanId.length > 32) {
+    if (!cleanId || cleanId.length > 32 || !password) {
       return { status: 2 };
     }
     const cleanNick = (nickname?.trim() || cleanId).slice(0, 32);
     if (this.getAccountByLoginId(cleanId) || this.getAccountByNickname(cleanNick)) {
       return { status: 1 };
     }
-    const pwHash = hashPassword(password || "bnb1234");
+    const pwHash = hashPassword(password);
     this.db
       .prepare(`
         INSERT INTO accounts (login_id, nickname, password_hash, sex, level, grade, exp, lucci, cash, bonus_pt)

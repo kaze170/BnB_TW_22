@@ -26,8 +26,9 @@ async function expectNoLoginResult(client: SimulatedBnbClient): Promise<void> {
 // through the shared facade send, with a `facade+20 == -1` login-route guard
 // for 2/11 that channel routes (table index) do not satisfy. All three remain
 // password-gated via authenticateOrAutoCreate (incl. active-ban check).
-// C->S 31 is deliberately NOT role-gated — see its case comment and below.
-test("C2S 2/11/33 are ignored on channel and shop sockets but work on the login connection", async () => {
+// C->S 31 now carries the same login-role gate as 2/11/33 (dead code in
+// this build; see its case comment) — password-gated append stays login-only.
+test("C2S 2/4/11/33 are ignored on channel and shop sockets but work on the login connection", async () => {
   const server = fixture();
   const gateway = new SimulatedBnbClient();
   const channel = new SimulatedBnbClient();
@@ -37,10 +38,20 @@ test("C2S 2/11/33 are ignored on channel and shop sockets but work on the login 
     const b = server.db.registerNewAccount("xrole-b", "pw-b").account!;
     await server.start();
 
+    // Initial C->S 6 requires the S->C 4 session token: log in first.
+    const gateway0 = new SimulatedBnbClient();
+    await gateway0.connect("127.0.0.1", server.config.gatewayTcpPort);
+    const preLogin = newC2SPacket(2);
+    preLogin.writeU8(1).writeKeyStr(a.loginId, KEY_STR_SEEDS.LOGIN_ID).writeKeyStr("pw-a", KEY_STR_SEEDS.LOGIN_PW);
+    gateway0.send(preLogin);
+    expect((await gateway0.waitForOpcode(4)).readU8()).toBe(0);
+    const handoffKeyA = server.world.authTokensByLoginId.get(a.loginId)!.token;
+    gateway0.close();
+
     // Channel socket (post C->S 6, in Lobby): every login opcode is ignored
     // even with correct passwords — no S->C 4, no account swap, no stage reset.
     await channel.connect("127.0.0.1", server.config.channelTcpPort);
-    channel.send(newC2SPacket(6).writeU8(1).writeStr(a.nickname).writeU32(a.uid).writeU32(0).writeU8(0).writeU32(0).writeU32(0));
+    channel.send(newC2SPacket(6).writeU8(1).writeStr(a.nickname).writeU32(a.uid).writeU32(handoffKeyA).writeU8(0).writeU32(0).writeU32(0));
     await channel.waitForOpcode(13);
     const channelSession = server.world.sessionsByUid.get(a.uid)!;
     expect(channelSession.role).toBe("channel");
@@ -62,6 +73,15 @@ test("C2S 2/11/33 are ignored on channel and shop sockets but work on the login 
     expect(channelSession.stageId).toBe(StageId.Lobby);
     expect(server.world.sessionsByUid.get(b.uid)).toBeUndefined();
 
+    // C->S 4 carries the same login-role gate: registration from the channel
+    // socket is ignored entirely — no S->C 6 register result, no account row.
+    const ch4 = newC2SPacket(4);
+    ch4.writeStr("xrole-new").writeStr("pw").writeStr("xrole-new").writeStr("").writeU8(0);
+    channel.send(ch4);
+    await barrier(channel, 0x4004);
+    await expect(channel.waitForOpcode(6, 150)).rejects.toThrow("Timed out waiting for S->C 6");
+    expect(server.db.getAccountByLoginId("xrole-new")).toBeNull();
+
     // Standalone shop socket: same gate, nothing is attached.
     await shop.connect("127.0.0.1", server.config.guildTcpPort);
     const shop2 = newC2SPacket(2);
@@ -72,6 +92,20 @@ test("C2S 2/11/33 are ignored on channel and shop sockets but work on the login 
     const shopSessions = [...server.world.sessions.values()].filter((s) => s.role === "shop");
     expect(shopSessions.length).toBeGreaterThan(0);
     for (const s of shopSessions) expect(s.accounts).toHaveLength(0);
+
+    // C->S 31 carries the same login-role gate: the shop socket ignores it
+    // entirely — correct credentials still attach nothing, no S->C 16.
+    const shop31 = newC2SPacket(31);
+    shop31.writeU8(1);
+    shop31.writeKeyStr(b.loginId, KEY_STR_SEEDS.LOGIN_ID).writeKeyStr("pw-b", KEY_STR_SEEDS.LOGIN_PW);
+    shop.send(shop31);
+    await barrier(shop, 0x3131);
+    await expectNoLoginResult(shop);
+    for (const s of [...server.world.sessions.values()].filter((x) => x.role === "shop")) {
+      expect(s.accounts).toHaveLength(0);
+    }
+    expect(server.world.sessionsByUid.has(b.uid)).toBe(false);
+    await expect(shop.waitForOpcode(16, 100)).rejects.toThrow("Timed out waiting for S->C 16");
 
     // Login connection: password-gated C->S 2 still works as before.
     await gateway.connect("127.0.0.1", server.config.gatewayTcpPort);
@@ -148,12 +182,14 @@ test("C2S 31 and 33 attach password-verified accounts on the login connection wi
   } finally { first.close(); second.close(); server.stop(); }
 });
 
-// C->S 31 stays reachable on a channel lobby session: the client builder has
-// a login-route guard, but no call site for `sub_5D8494` exists in the
-// reviewed decompile while our E2E models a lobby 2P add — the real send
-// context is unresolved, so no role gate is applied. It is still
-// password-gated and append-only; this test pins the deliberate behavior.
-test("C2S 31 still appends a password-verified 2P account on a channel lobby session", async () => {
+// C->S 31 is login-connection only. The client builder `sub_5D8494` carries
+// the same `facade+20 == -1` login-route guard as C->S 2/11, and the reviewed
+// full-.text decompile has no call site, no reference and no second
+// construction for it (dead code in this build) — the earlier "no gate,
+// context unresolved" stance is replaced by the same login-role gate as its
+// family. Password-gated append behaviour on the login connection is covered
+// by the tests above.
+test("C2S 31 is ignored on a channel lobby session", async () => {
   const server = fixture();
   const gateway = new SimulatedBnbClient(); const channel = new SimulatedBnbClient();
   try {
@@ -166,19 +202,19 @@ test("C2S 31 still appends a password-verified 2P account on a channel lobby ses
     login.writeU8(1).writeKeyStr(a.loginId, KEY_STR_SEEDS.LOGIN_ID).writeKeyStr("pw", KEY_STR_SEEDS.LOGIN_PW);
     gateway.send(login);
     expect((await gateway.waitForOpcode(4)).readU8()).toBe(0);
+    const handoffKey = server.world.authTokensByLoginId.get(a.loginId)!.token;
     gateway.close();
 
     await channel.connect("127.0.0.1", server.config.channelTcpPort);
-    channel.send(newC2SPacket(6).writeU8(1).writeStr(a.nickname).writeU32(a.uid).writeU32(0).writeU8(0).writeU32(0).writeU32(0));
+    channel.send(newC2SPacket(6).writeU8(1).writeStr(a.nickname).writeU32(a.uid).writeU32(handoffKey).writeU8(0).writeU32(0).writeU32(0));
     await channel.waitForOpcode(13);
     const session = server.world.sessionsByUid.get(a.uid)!;
     expect(session.accounts.map((x) => x.uid)).toEqual([a.uid]);
 
     channel.clearOpcode(16); // drop the channel-entry welcome (lp = 0)
 
-    // Re-submitting the already-attached 1P account must not append a
-    // duplicate uid — accounts.length < 2 alone would allow [a, a], which
-    // joinRoomAndNotify would seat into two room slots.
+    // Correct credentials must not matter: the role gate ignores the packet
+    // entirely — no append, no S->C 16, no index for the second account.
     channel.send(newC2SPacket(31).writeU8(1)
       .writeKeyStr(a.loginId, KEY_STR_SEEDS.LOGIN_ID).writeKeyStr("pw", KEY_STR_SEEDS.LOGIN_PW));
     await barrier(channel, 0x31d1);
@@ -186,10 +222,12 @@ test("C2S 31 still appends a password-verified 2P account on a channel lobby ses
 
     channel.send(newC2SPacket(31).writeU8(1)
       .writeKeyStr(b.loginId, KEY_STR_SEEDS.LOGIN_ID).writeKeyStr("pw", KEY_STR_SEEDS.LOGIN_PW));
-    const r16 = await channel.waitForOpcode(16);
-    expect(r16.readU8()).toBe(1); // localPlayerIdx = 1
-    expect(session.accounts.map((x) => x.uid)).toEqual([a.uid, b.uid]);
-    expect(server.world.sessionsByUid.get(b.uid)).toBe(session);
+    await barrier(channel, 0x31d2);
+    expect(session.accounts.map((x) => x.uid)).toEqual([a.uid]);
+    expect(server.world.sessionsByUid.has(b.uid)).toBe(false);
+    await expect(channel.waitForOpcode(16, 100)).rejects.toThrow(
+      "Timed out waiting for S->C 16",
+    );
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { gateway.close(); channel.close(); server.stop(); }
 });
@@ -272,11 +310,12 @@ test("duplicate logins resolve to a single live owner for each UID", async () =>
   try {
     const x = server.db.registerNewAccount("dup-x", "pw").account!;
     const y = server.db.registerNewAccount("dup-y", "pw").account!;
+    const xKey = server.world.issueSessionToken(x);
     await server.start();
 
-    // Channel connection enters with X first (compat handoff).
+    // Channel connection enters with X first (compat handoff, issued token).
     await channel.connect("127.0.0.1", server.config.channelTcpPort);
-    channel.send(newC2SPacket(6).writeU8(1).writeStr(x.loginId).writeU32(0));
+    channel.send(newC2SPacket(6).writeU8(1).writeStr(x.loginId).writeU32(xKey));
     await channel.waitForOpcode(13);
     const channelSession = server.world.sessionsByUid.get(x.uid)!;
     expect(channelSession.role).toBe("channel");
@@ -307,7 +346,9 @@ test("duplicate logins resolve to a single live owner for each UID", async () =>
     // Reverse direction: a fresh channel handoff for Y kicks the gateway
     // session (the FIN/handoff race the real client can produce).
     await channel2.connect("127.0.0.1", server.config.channelTcpPort);
-    channel2.send(newC2SPacket(6).writeU8(1).writeStr(y.loginId).writeU32(0));
+    // loginY's S->C 4 re-issued Y's token; the channel handoff must carry it.
+    const yKey = server.world.authTokensByLoginId.get(y.loginId)!.token;
+    channel2.send(newC2SPacket(6).writeU8(1).writeStr(y.loginId).writeU32(yKey));
     await channel2.waitForOpcode(13);
     const channel2Session = server.world.sessionsByUid.get(y.uid)!;
     expect(channel2Session.role).toBe("channel");

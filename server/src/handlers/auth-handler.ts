@@ -145,6 +145,24 @@ function rebindAccountSessions(
   for (const acct of next) bindAccountSession(world, acct.uid, session);
 }
 
+/**
+ * Mark the records this channel connection just proved via a C->S 6 handoff
+ * (initial admission or same-connection re-entry). A marked channel session
+ * may retarget `targetChannelId` through C->S 10 next to the issuing login
+ * session; login rebinding never sets the mark, and a re-issued record
+ * replaces the object so stale channel connections lose it automatically.
+ */
+function markChannelHandoffSessions(
+  world: WorldState,
+  session: PlayerSession,
+  accounts: readonly AccountModel[],
+): void {
+  for (const acct of accounts) {
+    const rec = world.authTokensByLoginId.get(acct.loginId.toLowerCase());
+    if (rec && rec.uid === acct.uid) rec.channelSessionId = session.sessionId;
+  }
+}
+
 export function enterChannelLobby(session: PlayerSession, world: WorldState, channelId: number): void {
   // Central choke point: only an established session (accounts attached via
   // C->S 6) may enter the lobby — unbound sockets must not receive the entry
@@ -407,6 +425,15 @@ export function handleAuthPacket(
       // shop socket could replace a live session's accounts, reset it to
       // SelectServer, and overwrite `sessionsByUid`.
       if (session.role !== "login") return true;
+      // Per-IP login lockout (same spec as the handoff lockout): a locked
+      // source gets a generic failure WITHOUT reaching scrypt or the db,
+      // which also bounds the CPU cost of password-guess floods.
+      if (world.isLoginLocked(session.remoteIp)) {
+        const locked = new PacketWriter(4);
+        locked.writeU8(1);
+        session.sendPacket(locked);
+        return true;
+      }
       const acctCnt = Math.max(1, Math.min(2, r.readU8()));
       const starterAvatars = [...world.assets.validAvatarAssets].slice(0, 3);
       const authed: AccountModel[] = [];
@@ -421,6 +448,7 @@ export function handleAuthPacket(
           ["needle", "shield", starterAvatars[0] ?? "h0001"],
         );
         if (auth.status !== 0 || !auth.account) {
+          world.recordLoginAuthFailure(session.remoteIp);
           const fail = new PacketWriter(4);
           fail.writeU8(auth.status || 1);
           session.sendPacket(fail);
@@ -435,6 +463,7 @@ export function handleAuthPacket(
       const previousAccounts = session.accounts;
       session.accounts = authed;
       rebindAccountSessions(world, session, previousAccounts, authed);
+      world.clearLoginAuthFailures(session.remoteIp);
       sendLoginSuccessS2C4(session, world);
       return true;
     }
@@ -445,6 +474,13 @@ export function handleAuthPacket(
       // (`sub_5AA522` callers) with the same `facade+20 == -1` login-route
       // guard as C->S 2; see the C->S 2 case for details.
       if (session.role !== "login") return true;
+      // Same per-IP login lockout as C->S 2: gate before any verify work.
+      if (world.isLoginLocked(session.remoteIp)) {
+        const locked = new PacketWriter(4);
+        locked.writeU8(1);
+        session.sendPacket(locked);
+        return true;
+      }
       const rawServiceId = r.readKeyStr(KEY_STR_SEEDS.LOGIN_ID);
       const otpToken = r.readKeyStr(KEY_STR_SEEDS.BEANFUN_EXT);
       if (r.remaining >= 16) r.readRaw(16);
@@ -459,6 +495,7 @@ export function handleAuthPacket(
         ["needle", "shield", starterAvatars[0] ?? "h0001"],
       );
       if (auth.status !== 0 || !auth.account) {
+        world.recordLoginAuthFailure(session.remoteIp);
         const fail = new PacketWriter(4);
         fail.writeU8(auth.status || 1);
         session.sendPacket(fail);
@@ -467,20 +504,24 @@ export function handleAuthPacket(
       const previousAccounts = session.accounts;
       session.accounts = [auth.account];
       rebindAccountSessions(world, session, previousAccounts, session.accounts);
+      world.clearLoginAuthFailures(session.remoteIp);
       sendLoginSuccessS2C4(session, world);
       return true;
     }
 
     // C->S 31: Add 2P sub-account login (`0x005D8494`, "同機多帳號憑證提交")
-    // NOTE: unlike C->S 2/11/33 this one has NO socket-role gate. The client
-    // builder carries the same `facade+20 == -1` login-route guard, but no
-    // call site for `sub_5D8494` exists in the reviewed decompile and our E2E
-    // models a lobby (channel-socket) 2P add — the real send context is
-    // unresolved, so gating could break an unknown-but-legit flow. It stays
-    // password-gated (authenticateOrAutoCreate, incl. active-ban check) and
-    // append-only (`accounts.length < 2`); see
-    // `tests/cross-role-auth-observations.test.ts`.
+    // Login-connection only. Client evidence: the builder `sub_5D8494` carries
+    // the same `facade+20 == -1` login-route guard as the C->S 2/11 builders,
+    // and the reviewed full-.text decompile (CA.exe.c, 26,982 functions,
+    // 0x401000-0x7A1B60) has no call site, no `&`/pointer reference and no
+    // second construction for opcode 31 — dead code in this build, so any
+    // hypothetical send would still have been login-route constrained. The
+    // earlier "no gate because the real context is unresolved" stance is
+    // replaced by the same role gate as its family. It stays password-gated
+    // (authenticateOrAutoCreate, incl. active-ban check) and append-only
+    // (`accounts.length < 2`); see `tests/cross-role-auth-observations.test.ts`.
     case 31: {
+      if (session.role !== "login") return true;
       const cnt = Math.max(1, Math.min(2, r.readU8()));
       for (let i = 0; i < cnt; i++) {
         const id = r.readKeyStr(KEY_STR_SEEDS.LOGIN_ID);
@@ -543,6 +584,13 @@ export function handleAuthPacket(
       // dispatches an eKey challenge — channel-stage code never builds it;
       // see the C->S 2 case for the shared rationale.
       if (session.role !== "login") return true;
+      // Same per-IP login lockout as C->S 2: gate before any verify work.
+      if (world.isLoginLocked(session.remoteIp)) {
+        const locked = new PacketWriter(4);
+        locked.writeU8(1);
+        session.sendPacket(locked);
+        return true;
+      }
       const cnt = Math.max(1, Math.min(2, r.readU8()));
       /* randByte */ if (r.remaining >= 1) r.readU8();
       const authed: AccountModel[] = [];
@@ -558,8 +606,10 @@ export function handleAuthPacket(
         const previousAccounts = session.accounts;
         session.accounts = authed;
         rebindAccountSessions(world, session, previousAccounts, authed);
+        world.clearLoginAuthFailures(session.remoteIp);
         sendLoginSuccessS2C4(session, world);
       } else {
+        world.recordLoginAuthFailure(session.remoteIp);
         const fail = new PacketWriter(4);
         fail.writeU8(1);
         session.sendPacket(fail);
@@ -605,7 +655,18 @@ export function handleAuthPacket(
     // C->S 10 / 13 / 15:
     //  - `C->S 13 []` (`0x004C1944` `CLobbyStage` / `0x004BF661` `CLobbyStageGuild` with `0` bytes):
     //    Return from Lobby to `Stage 10: CSelectChannelStage` -> emits `S->C 75 [u32(0)]` (`0x004B94A6`)!
-    //  - `C->S 10 / 13 / 15` (with channel index): Select Channel -> `S->C 7` Redirect to ChannelServer TCP
+    //  - `C->S 10` is the WORLD/CHANNEL-LIST REQUEST (chapter-6 audit `10`:
+    //    `0x00563721:[str] | 0x00567400:[] | 0x005B2878:[str]`): the S->C 4
+    //    handlers emit `[10, str worldName]` per world (`sub_563721` /
+    //    `sub_5654E8`, str via `sub_6956C0`) or an empty body, and the client
+    //    consumes the answer as S->C 10 (list, `CStage`/`CWebLoginProc`
+    //    `0x005D42CF`) plus S->C 12 (counts, `CSelectServerStage 0x0056AB92`).
+    //    Empty / str / oversized bodies therefore answer `sendChannelListAndCounts`.
+    //  - `C->S 10 / 13 / 15` (with channel index): Select Channel -> `S->C 7`
+    //    Redirect to ChannelServer TCP. Only a 4-byte little-endian index
+    //    `<= 0xFFFF` reaches the select path: wire strings are `[u16 len][bytes]`
+    //    (or `[u8 len][...]`), so a str body puts the first name byte (>= 0x20)
+    //    at u32 byte 2 -> value >= 0x200000 and can never look like a small index.
     case 10:
     case 13:
     case 15: {
@@ -623,23 +684,44 @@ export function handleAuthPacket(
         return true;
       }
 
-      let targetChannelIdx = 0;
-      if (r.remaining >= 4) {
-        targetChannelIdx = r.readU32();
-      } else if (r.remaining >= 2) {
-        targetChannelIdx = r.readU16();
-      } else if (r.remaining >= 1) {
-        targetChannelIdx = r.readU8();
+      // `C->S 10` list-request vs select: -1 = index not parsed yet (the
+      // 13/15 path keeps its legacy u32/u16/u8 read below).
+      let targetChannelIdx = -1;
+      if (opcode === 10) {
+        if (r.remaining < 4) {
+          sendChannelListAndCounts(session, world);
+          return true;
+        }
+        const selectIdx = r.readU32();
+        if (selectIdx > 0xffff) {
+          sendChannelListAndCounts(session, world);
+          return true;
+        }
+        targetChannelIdx = selectIdx;
+      }
+      if (targetChannelIdx < 0) {
+        if (r.remaining >= 4) {
+          targetChannelIdx = r.readU32();
+        } else if (r.remaining >= 2) {
+          targetChannelIdx = r.readU16();
+        } else if (r.remaining >= 1) {
+          targetChannelIdx = r.readU8();
+        } else {
+          targetChannelIdx = 0;
+        }
       }
       const chId = Math.max(1, Math.min(world.config.channels.length, targetChannelIdx + 1));
 
       // S2C 7 does not transmit a replacement key. Update the target only for
-      // records actually issued to this session, and only if all local-player
-      // records still match; an older session must not change a newer login's
-      // record. Channel-session re-entry is not yet authenticated or resolved.
+      // records this connection owns: issued to it (login-side select) or
+      // marked by a verified C->S 6 handoff (channel reselect after S->C 75 /
+      // C->S 9 / S->C 76). An older session must not change a newer login's
+      // record; without a qualifying record the redirect is still answered at
+      // the requested index while records stay untouched.
       const records = session.accounts.map((acct) => world.authTokensByLoginId.get(acct.loginId.toLowerCase()));
       if (records.length > 0 && records.every((rec, i) =>
-        rec?.uid === session.accounts[i]!.uid && rec.issuingSessionId === session.sessionId,
+        rec?.uid === session.accounts[i]!.uid &&
+        (rec.issuingSessionId === session.sessionId || rec.channelSessionId === session.sessionId),
       )) {
         for (const rec of records) rec!.targetChannelId = chId;
       }
@@ -666,6 +748,12 @@ export function handleAuthPacket(
           session.disconnect();
           return true;
         }
+        // Same per-IP failure lockout as the compatible path: a failed
+        // strict consume (wrong/expired/consumed key) counts as a guess.
+        if (world.isHandoffLocked(session.remoteIp)) {
+          session.disconnect();
+          return true;
+        }
         const count = r.readU8();
         const full = inspectFullChannelHandoff(r, count);
         if (!full || (world.config.strictPeCrc &&
@@ -675,11 +763,14 @@ export function handleAuthPacket(
         }
         const accepted = consumeStrictChannelHandoff(world, full);
         if (!accepted) {
+          world.recordHandoffAuthFailure(session.remoteIp);
           session.disconnect();
           return true;
         }
         session.accounts = accepted.accounts;
+        world.clearHandoffAuthFailures(session.remoteIp);
         for (const account of accepted.accounts) bindAccountSession(world, account.uid, session);
+        markChannelHandoffSessions(world, session, accepted.accounts);
         enterChannelLobby(session, world, accepted.channelId);
         return true;
       }
@@ -704,18 +795,28 @@ export function handleAuthPacket(
       // connection, nor from a non-login channel stage (first entry is
       // immediate; re-entry carries accounts and is the branch above).
       if (!reentry && (session.role !== "channel" || session.stageId !== StageId.Login)) return true;
+      // Per-IP lockout for initial-handoff guessing: once an address has
+      // burned HANDOFF_FAILURE_LIMIT well-formed admissions inside the
+      // window, further initial handoffs disconnect before any lookup or
+      // verify. Re-entry never verifies a token and is not counted.
+      if (!reentry && world.isHandoffLocked(session.remoteIp)) {
+        session.disconnect();
+        return true;
+      }
       const requestedCount = r.readU8();
       const cnt = Math.max(1, Math.min(2, requestedCount));
       const authedAccounts: AccountModel[] = [];
       let targetChId = 1;
 
-      // Only a structurally exact 0x005D893D form is considered for this
-      // routing hint. Match nickname, uid and key to the same account and
-      // require all local players to agree on the target channel. This does
-      // NOT authenticate the handoff: the legacy account fallback below
-      // still admits invalid and short forms, so keep this server isolated.
+      // Structural inspection of both observed shapes (read-only; restores
+      // the reader so the main loop below re-reads the same bytes).
       const full = inspectFullChannelHandoff(r, requestedCount);
+      const short = full ? null : inspectShortChannelHandoff(r, requestedCount);
       const is5D893DFormat = full !== null;
+      // Routing hint only (see below): match nickname/uid/key — or the short
+      // form's name/value — to the same account and require all local
+      // players to agree on the target channel. Admission itself is
+      // authenticated separately in the initial-handoff branch.
       if (full) {
         const records = full.accounts.map(({ nickname, uid, key }) => {
           const account = world.db.getAccountByNickname(nickname);
@@ -729,16 +830,24 @@ export function handleAuthPacket(
           && world.config.channels.some((channel) => channel.id === first.targetChannelId)) {
           targetChId = first.targetChannelId;
         }
-      } else {
-        // The short forms are ambiguous and still accepted by the fallback.
-        // Only exact observed shapes can suggest a route, and all local
-        // accounts must match distinct records with a common valid target.
-        const short = inspectShortChannelHandoff(r, requestedCount);
-        if (short) {
+      } else if (short) {
+        // Only exact observed short shapes can suggest a route, and all
+        // local accounts must match distinct records with a common valid
+        // target.
+        {
           const matches = short.accounts.map(({ userId, value }) => {
             const acct = world.db.getAccountByNickname(userId) ?? world.db.getAccountByLoginId(userId);
+            if (!acct) return null;
             const rec = world.verifySessionToken(userId, value);
-            return acct && rec?.uid === acct.uid ? rec : null;
+            if (rec?.uid === acct.uid) return rec;
+            // Short-form uid claim (value = public uid, never the key): the
+            // account's current record still identifies the retarget the
+            // user just picked via C->S 10 (hint only; admission below).
+            if (value === acct.uid) {
+              const byLogin = world.authTokensByLoginId.get(acct.loginId.toLowerCase());
+              return byLogin?.uid === acct.uid ? byLogin : null;
+            }
+            return null;
           });
           const first = matches[0];
           if (first && matches.every((rec) => rec && rec.targetChannelId === first.targetChannelId)
@@ -796,11 +905,44 @@ export function handleAuthPacket(
           authedAccounts.push(acct);
         }
       } else {
-        // All account lookups and optional creations must succeed together.
-        // The database transaction rolls back newly created accounts and
-        // starter items on missing, banned or duplicate accounts. This is not auth.
-        const resolved = world.db.resolveChannelHandoffAccounts(userIds, world.config.autoRegister);
-        if (resolved) authedAccounts.push(...resolved);
+        // Initial handoff is authenticated: every entry must carry the
+        // session token issued in S->C 4 (full form: key slot) or prove the
+        // real short-form uid claim (value = public offset-95 uid, never the
+        // key) with same-IP departure continuity. The legacy name-only
+        // fallback is gone; other wrong-token handoffs disconnect without
+        // touching the database and count toward the per-IP failure lockout.
+        const deny = (): true => {
+          world.recordHandoffAuthFailure(session.remoteIp);
+          session.disconnect();
+          return true;
+        };
+        const entries = full
+          ? full.accounts.map((entry) => ({ name: entry.nickname, token: entry.key }))
+          : short
+            ? short.accounts.map((entry) => ({ name: entry.userId, token: entry.value }))
+            : null;
+        if (!entries || entries.length !== userIds.length) return deny();
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i]!;
+          const acct = world.db.getAccountByNickname(entry.name) ?? world.db.getAccountByLoginId(entry.name);
+          if (!acct || acct.bannedUntil > Math.floor(Date.now() / 1000)) return deny();
+          const rec = world.verifySessionToken(acct.loginId, entry.token);
+          if (rec && rec.uid === acct.uid) {
+            authedAccounts.push(acct);
+            continue;
+          }
+          // The real client's short form (sub_5D8A3F / inline 0x004C55BA)
+          // writes the public per-account UID (player-table offset 95, the
+          // slot S->C 4 fills — never a secret) into the value slot instead
+          // of the session key. Admit that uid claim only with same-IP
+          // departure continuity; a wrong value or a cross-IP claim denies.
+          if (entry.token === acct.uid && world.uidHandoffContinuityOk(acct.uid, session.remoteIp)) {
+            authedAccounts.push(acct);
+            continue;
+          }
+          return deny();
+        }
+        if (new Set(authedAccounts.map((acct) => acct.uid)).size !== authedAccounts.length) return deny();
       }
 
       if (authedAccounts.length === 0) {
@@ -809,7 +951,9 @@ export function handleAuthPacket(
       }
 
       session.accounts = authedAccounts;
+      world.clearHandoffAuthFailures(session.remoteIp);
       for (const acct of authedAccounts) bindAccountSession(world, acct.uid, session);
+      markChannelHandoffSessions(world, session, authedAccounts);
 
       enterChannelLobby(session, world, targetChId);
       return true;
@@ -860,11 +1004,26 @@ export function handleAuthPacket(
 
     // C->S 3 (`0x00496754` `CNewUserDlg`): Duplicate Login-ID Check `[str loginId]` -> `S->C 5` (`0x00566975`)
     case 3: {
+      // Login-connection only: both client call points (`sub_496AA6` str+u8,
+      // `sub_498367` str) live in the login dialog cluster — same posture as
+      // C->S 2/4/11/33. Without this gate any channel/shop socket could
+      // enumerate account existence.
+      if (session.role !== "login") return true;
       const candidateId = r.remaining >= 2 ? r.readStr().trim() : "";
       if (!candidateId) {
         session.sendPacket(buildCheckLoginIdResultPacketS2C5(2));
         return true;
       }
+      // Enumeration budget: every probe counts against the register attempt
+      // table (count-every-attempt, no success clear) so ID-existence
+      // probing is bounded to LOGIN_FAILURE_LIMIT attempts per window per
+      // source; a locked source gets the generic error (status 2) before
+      // any database read.
+      if (world.isRegisterLocked(session.remoteIp)) {
+        session.sendPacket(buildCheckLoginIdResultPacketS2C5(2));
+        return true;
+      }
+      world.recordRegisterAttempt(session.remoteIp);
       const exists =
         !!world.db.getAccountByLoginId(candidateId) ||
         !!world.db.getAccountByNickname(candidateId);
@@ -874,14 +1033,36 @@ export function handleAuthPacket(
 
     // C->S 4 (`0x00496901` `CNewUserDlg`): Account Registration -> `S->C 6` (`0x005690F0`)
     case 4: {
+      // Login-connection only: built by `CNewUserDlg` (`0x00496901`) on the
+      // login stage — the same family as C->S 2/11/33. Without this gate any
+      // channel/shop/game socket could reach registration (scrypt + DB writes
+      // + starter-item grants).
+      if (session.role !== "login") return true;
+      // Per-IP attempt budget (`registerAttemptsByIp`, same spec numbers as
+      // `LOGIN_*`): EVERY registration attempt counts and success never
+      // clears, so account spam is bounded to LOGIN_FAILURE_LIMIT attempts
+      // per window; a locked source gets the generic failure BEFORE any
+      // scrypt or db work. The separate table means a successful login (which
+      // clears `loginFailuresByIp`) cannot reset this budget.
+      if (world.isRegisterLocked(session.remoteIp)) {
+        session.sendPacket(buildRegisterAccountResultPacketS2C6(2));
+        return true;
+      }
+      world.recordRegisterAttempt(session.remoteIp);
       const loginId = r.remaining >= 2 ? r.readStr().trim() : "";
-      const password = r.remaining >= 2 ? r.readStr() : "bnb1234";
+      const password = r.remaining >= 2 ? r.readStr() : "";
       const nickname = r.remaining >= 2 ? r.readStr().trim() : loginId;
       /* realName */ if (r.remaining >= 2) r.readStr();
       const sex = r.remaining >= 1 ? r.readU8() : 0;
+      // C17 (round 43): empty/missing passwords are rejected like
+      // `authenticateOrAutoCreate` — no hardcoded default password.
+      if (!password) {
+        session.sendPacket(buildRegisterAccountResultPacketS2C6(2));
+        return true;
+      }
       const reg = world.db.registerNewAccount(
         loginId,
-        password || "bnb1234",
+        password,
         nickname || loginId,
         sex,
       );
@@ -906,6 +1087,11 @@ export function handleAuthPacket(
     //  - `1B [u8 regionCode]` => Client Locale / Region Code Report (legacy, preserved)
     case 27: {
       if (r.remaining >= 6) {
+        // Guild emblem requires an attached account — same posture as the
+        // read-only lobby packets (C->S 67/69/74/80): an unauthenticated
+        // socket must not query emblem data. The region report branch below
+        // stays session-local (writes only `clientRegionCode`, no reply).
+        if (!session.primaryAccount) return true;
         const guildId = r.readU32();
         const markVer = r.readU16();
         session.sendPacket(buildGuildEmblemDynI16PacketS2C33(guildId, markVer));
@@ -992,7 +1178,12 @@ export function handleAuthPacket(
       return true;
     }
 
-    // C->S 44 (`0x0055297E` `CQuestDlg` Claim / Select Quest): `[u8 lpIdx, u32 questId, u32 slot]` -> `claimQuestReward` + `S->C 248`!
+    // C->S 44 (`0x00551AE2` `CQuestWnd::sub_551AE2` Claim Quest): `[u8 lpIdx, u32 questId, u32 slot]` -> `claimQuestReward` + `S->C 248`!
+    // Sole build point in CA.exe.c (an earlier comment cited `0x0055297E`,
+    // which does not exist): u8 = CQuestWnd field +304 (the same dword used
+    // as the quest-table lookup index), u32#1 = looked-up quest id behind the
+    // `> 0` gate, u32#2 = clicked list slot `n1002 - 1003` (0..19); the client
+    // marks that slot claimed locally and refreshes the window.
     case 44: {
       const lpIdx = r.remaining >= 1 ? r.readU8() : 0;
       const questId = r.remaining >= 4 ? r.readU32() : 101;

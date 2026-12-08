@@ -945,7 +945,11 @@ export function handleLobbyPacket(
               recipient.sendPacket(buildSetPlayerPacket(sl, sl.sessionId === recipient.sessionId));
             }
           }
-          const pJoined = new PacketWriter(127);
+          // S->C 126 carries the CA state byte (sub_55C14B -> sub_558918):
+          // state2 = editing (Lucci Enter + Confirm visible) alongside the
+          // `ExJoined` toast (sub_559DCC case 12).
+          const pJoined = new PacketWriter(126);
+          pJoined.writeU8(2);
           pJoined.writeU8(12); // "ExJoined"
           recipient.sendPacket(pJoined);
           // Sync both traders' live paperdolls (`S->C 129` `0x0055AA90` `2 × CSlotAccessoryPacket`)
