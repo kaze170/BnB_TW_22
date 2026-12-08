@@ -23,7 +23,7 @@
 | A15 | 鎖定表觀測端點（原「admin 零暴露」） | ✅ | `GET /api/lockouts`（world `lockoutSnapshot` 三表：login/register/handoff 追蹤數＋鎖定位址）× admin-routes 測試 × README 第5行同位加註（第二十三輪落碼） |
 | A16 | 聊天指令審計未完（C21 其餘指令）（第二十三輪完成） | ✅ | lobby slash switch 全列＝**23 停用**（發資產/控局/廣播族，註「until a real authorization model」）＋**20 啟用**：18 個全 `session.sendPacket` 自發（event/quest/macrocfg/shopflags/restrict/servertime/goldflag/zzangmode/chatline/chatkey/whisperline/guildonly/dynres/flag123/vmprobe/help/searchid/pm）＋2 個房主閘（ladder/laddercancel）；全數過 `primaryAccount` 前置閘 × security/e2e 釘 |
 | A17 | `C→S3` exists oracle／`C→S27` 無閘（第二十三輪已修） | ✅ | case3＝login-role 閘＋註冊預算（鎖中回 generic status2、零 DB 讀）、case27 徽章分支＝primaryAccount 閘 × security-observations 釘 × CA 兩呼叫點 login 對話框族 |
-| A18 | 獨立 `:3850` 商城埠直連入場停用（`C→S38` 無可驗證交接→fail-closed；遊戲內 `316/318` 直通為唯一支援路徑；真實客戶端 flag=0 路徑相容性受影響） | 🔒 | README 第19行 × spec 第958/1337/2636行 × shop-social 第308行＋e2e 第5551行 現行碼（第二十二輪補列） |
+| A18 | 獨立 `:3850` 商城埠直連入場停用（`C→S38` 無可驗證交接→fail-closed；遊戲內 `316/318` 直通為唯一支援路徑；真實客戶端 flag=0 路徑相容性受影響） | 🔒 | README 第19行 × spec 第958/1377/2636行 × shop-social 第308行＋e2e 第5598行 現行碼（第二十二輪補列） |
 | — | *（覆蓋率驗為滿，非缺失）* C→S **187/187**、S→C **245/245** | ✅ | 雙向掃描 × 參數化建包修正 × 測試/規格 |
 
 ### B. 疑慮總列（18 項：11 設計權衡＋3 已解＋4 已記錄警訊；另分歧54 在案）
@@ -149,7 +149,7 @@
 10. **測試 denial probe 用固定300/600 ms timeout**——極慢機器可能邊界抖動（目前全綠）。
 11. ~~`C->S 3` 帳號存在性探針~~ → **已修（第二十三輪）**：login-role 閘（CA 兩呼叫點 `sub_496AA6`/`sub_498367` 均 login 對話框族）＋每 probe 計入註冊預算（10/60s、鎖中回 generic status2 且零 DB 讀）——枚舉面收斂至預算上限；security-observations 釘全鏈。
 12. ~~`C->S 27` 無閘~~ → **徽章分支已修（第二十三輪）**：6B 徽章請求要求 `primaryAccount`（同 67/69/74/80 姿勢）；region 1B 分支保留＝session-local 唯寫（無回包、無跨 session 消費者）維持低衝擊記錄；security-observations 釘正反鏈。
-13. **掉落決定性演算法與客戶端一致性未證（本輪新證）**：README:74／spec:932 聲明「軟磚與掉落由客戶端共用 `rngSeed` 本地決定」，伺服器自建同職責表（`world-state:966-975`：`hash%100<58`＋28/54/76/88/95 分佈、雜湊 `0x9e3779b1/0x85ebca6b`）——但 **CA.exe.c 全檔掃描無此兩常數、無 58／分佈閾值鏈**，來源與逐格一致性未證；若與客戶端算法不同，真機將出現本地掉落與伺服器登記錯位（拾取以伺服器記錄為準 `spec:934`，無資安影響、僅視覺/體驗）。歸 A14 實機項、未排修。**第二十五輪證據升級**：131 兩建包器（CA 第233002/233118行）之物型取自 `sub_585FF0`（CA 第363897行）＝CRT `rand()%100` 查 `this+13996` 權重表＋`sub_59DC29` 條件特殊向量——**每次建包新取 rand、非逐格函數**；`srand` 全檔10處皆 time 基（含 `sub_51E1D4` 的 `dword_970C44+=timeGetTime` 地圖動作、`_time64` UI 訊息處理）→ 共用種子链在已查面無支撐；伺服器＝逐格 Knuth 雜湊＋自有 `match.drops.set`×4、131 純解析零轉播、拾取以伺服器為準（`:934`）→ 錯位影響維持視覺/體驗面。game-handler 131 註解之「deterministic from shared rngSeed」機制歸屬已同輪改為 CA 實證措辭。
+13. **掉落決定性演算法與客戶端一致性未證（本輪新證）**：README:74／spec:932 聲明「軟磚與掉落由客戶端共用 `rngSeed` 本地決定」，伺服器自建同職責表（`world-state:966-981`：`hash%100<58`＋28/54/76/88/95 分佈、雜湊 `0x9e3779b1/0x85ebca6b`）——但 **CA.exe.c 全檔掃描無此兩常數、無 58／分佈閾值鏈**，來源與逐格一致性未證；若與客戶端算法不同，真機將出現本地掉落與伺服器登記錯位（拾取以伺服器記錄為準 `spec:934`，無資安影響、僅視覺/體驗）。歸 A14 實機項、未排修。**第二十五輪證據升級**：131 兩建包器（CA 第233002/233118行）之物型取自 `sub_585FF0`（CA 第363897行）＝CRT `rand()%100` 查 `this+13996` 權重表＋`sub_59DC29` 條件特殊向量——**每次建包新取 rand、非逐格函數**；`srand` 全檔10處皆 time 基（含 `sub_51E1D4` 的 `dword_970C44+=timeGetTime` 地圖動作、`_time64` UI 訊息處理）→ 共用種子链在已查面無支撐；伺服器＝逐格 Knuth 雜湊＋自有 `match.drops.set`×4、131 純解析零轉播、拾取以伺服器為準（`:934`）→ 錯位影響維持視覺/體驗面。game-handler 131 註解之「deterministic from shared rngSeed」機制歸屬已同輪改為 CA 實證措辭。
 14. **第四十五輪 B 軸全項處置記錄**：B1 NAT 鎖定 DoS／B2 scrypt 8192／B3 fail-open 1024／B4 重入不重驗／B5 compat 不消耗／B7 probe 300/600ms／B8 UDP 自報 UID／B9 admin 無認證／B10 key_str 混淆＝**維持既有設計權衡、結案於知悉面**——各項修徑需改 wire 或動安全姿勢，超出「不動真機相容面」紀律；B6＝本節8 已落修；B18＝顯示面已收（第三十九輪）、修徑待實機（本節13）。
 
 ---
@@ -189,7 +189,7 @@
 |---|---|---|
 | 預設密碼 `"bnb1234"`（**已廢止**） | opcode4 `auth-handler:1057` 拒絕閘、`database:590` `!password` 閘 | **第四十三輪裁量結案（使用者裁量 reject）**：空密碼一律拒（status2、不建帳）、硬編碼預設移除——與 auto-create 對齊（spec §2.5 同步、password-storage 釘等數改寫）；原「缺失5」誤指——#5＝opcode4雙缺、不含空密碼政策，第七輪正（史述保留） |
 | 測試專用字面 | 測試 remoteIp（文件保留區 203.0.113.x/198.51.100.x/198.18/`scan-N`）、denial timeout 300/600 ms、barrier tag | test-only ✓ |
-| 遊戲權威計時/機率（**本輪逐項溯源完成**）：trapped/suff **4500**＝**decomp 同值**（CA `005066B0` ctor `*(this+4)=4500`、`sub_5072AE:252221` 復活資格門檻、`sub_507363` 3×1500ms 倒數 UI；我方用途溺水 `:2083`／結算返回 `:1980`——同值族、語意映射待實機）；respawn **2500**＝S→C159 u32 **伺服器下發**（spec:2472；CA 全檔2500 命中皆偏移/步進、無時序常數）；shield **5000**＝`#91 ItemShield`「5s blast protection」（`game-handler:134` 註）、**3000**＝救援完成盾（`:724`）、**2500**＝救援0xC/針0xE/復活短盾（`:880/:904/:931`）——全伺服器策略、客戶端僅渲染 `S→C144`；timebomb transition **2500**＝狀態機 `:1294`；rabbit **100**＝spec:2473 權威結算、CA `sub_523C6A:279270` hurry-up 門檻＝欄位 `this+816` 非字面；掉落 `hash%100<58`＋28/54/76/88/95＝**我方決定性表**（CA 零命中→三.#13）；`runs<32`＝**錯標修正：實為 S→C173 地板 RLE run 上限**（`:1121`＝173 列含 `0x4EE764`；原`:1593`為空行、第八輪正；CA `sub_4EE764`＝100-cell 解析上限、無32）；防彈跳150＝具名常數 | `world-state.ts`、`game-handler.ts`、CA.exe.c | 溯源結案：4500＝decomp 同值族（映射待實機）；2500/shield/100＝伺服器權威（spec/程式註為據）；58＝我方表且一致性未證（三.#13）；「逐項溯源」候選完成，餘「開 env」＝裁量 |
+| 遊戲權威計時/機率（**本輪逐項溯源完成**）：trapped/suff **4500**＝**decomp 同值**（CA `005066B0` ctor `*(this+4)=4500`、`sub_5072AE:252221` 復活資格門檻、`sub_507363` 3×1500ms 倒數 UI；我方用途溺水 `:2106`／結算返回 `:2003`——同值族、語意映射待實機）；respawn **2500**＝S→C159 u32 **伺服器下發**（spec:2472；CA 全檔2500 命中皆偏移/步進、無時序常數）；shield **5000**＝`#91 ItemShield`「5s blast protection」（`game-handler:134` 註）、**3000**＝救援完成盾（`:736`）、**2500**＝救援0xC/針0xE/復活短盾（`:892/:916/:943`）——全伺服器策略、客戶端僅渲染 `S→C144`；timebomb transition **2500**＝狀態機 `:1294`；rabbit **100**＝spec:2473 權威結算、CA `sub_523C6A:279270` hurry-up 門檻＝欄位 `this+816` 非字面；掉落 `hash%100<58`＋28/54/76/88/95＝**我方決定性表**（CA 零命中→三.#13）；`runs<32`＝**錯標修正：實為 S→C173 地板 RLE run 上限**（現值＝types 第1301行173 列含 `0x4EE764`＋第1314行 `slice(0, 32)` 上限；原 game-handler 第1121行錨已隨註釋失效、原`:1593`為空行第八輪正；CA `sub_4EE764`＝100-cell 解析上限、無32）；防彈跳150＝具名常數 | `world-state.ts`、`game-handler.ts`、CA.exe.c | 溯源結案：4500＝decomp 同值族（映射待實機）；2500/shield/100＝伺服器權威（spec/程式註為據）；58＝我方表且一致性未證（三.#13）；「逐項溯源」候選完成，餘「開 env」＝裁量 |
 
 ---
 
@@ -223,7 +223,7 @@
 | :--- | :--- | :--- |
 | C→S 覆蓋 **187/187** | catalog `c2s` vs 全 handler `case NNN:` 雙向掃描＝0 缺 0 多餘 × router 測試族 × 205 全綠 | ✓ |
 | S→C 覆蓋 **245/245** | 初掃報缺5（78/228/229/230/262）＝**假陽性**（opcode 為參數：`buildEquippedSlotsPacketS2C78or262` 4 處、`buildZzangModeResultPacketS2C228to230` `/pm` 等 4 處）→ 修正掃（名內嵌 S2CN＋首參數）＝245/245 × built-but-not-in-catalog＝0 × e2e 斷言 S→C78/262 | ✓ |
-| 功能未實作 | C→S117（`packet-router.test` 釘忽略＋無傷害）、C→S36（`security-observations` 釘「尚未開放」）、**獨立 `:3850` 商城埠直連入場停用**（`C→S38` fail-closed＝shop-social 第308行＋e2e 第5551行＋spec 第958/2636行＋README 第19行，第二十二輪補列）× catalog note × 本報告二.#8 | ✓ 已記錄 |
+| 功能未實作 | C→S117（`packet-router.test` 釘忽略＋無傷害）、C→S36（`security-observations` 釘「尚未開放」）、**獨立 `:3850` 商城埠直連入場停用**（`C→S38` fail-closed＝shop-social 第308行＋e2e 第5598行＋spec 第958/2636行＋README 第19行，第二十二輪補列）× catalog note × 本報告二.#8 | ✓ 已記錄 |
 | subcommand 未決 第三輪22→**現0/140 ✅** | catalog `subcommands` open 語意全列＝零（第十七輪30→九批累收→**第三十三輪 S137×1 環標記定案→0**）；詞集＝尚未/待確認/待釐清/未專門處理/未完整確認/不能只依/不表示收到＋需驗證/未確認/未核實/不能證明；S126/127「等待確認」＝交易狀態名不計；187/245 聯集表與抽查表之包級註記不入此軸 | ✅ 閉環（本軸） |
 
 ### B. 疑慮再驗
@@ -340,7 +340,7 @@
 
 ## 十六、第十一輪：權威時序·A/B 證據·CA 反編譯錨全驗（2026-12-03）
 
-- **C18/四.D 遊戲權威時序列 6 錨全合 ✓**：spec 第2472行（生存戰 S→C159 廣播）、spec 第2473行（抓兔戰含 `0x00523C6A`＝CA sub_523C6A 互證）；game-handler 第134行＝shield 5000、第724行＝救援完成盾 3000、第880行＝救援0xC 短盾2500、第904行＝針0xE 2500、第931行＝復活短盾2500、第1294行＝timebomb 狀態機（respawnAtMs 歸零）——**無鍵五盾錨歸屬 game-handler 定案正確**。
+- **C18/四.D 遊戲權威時序列 6 錨全合 ✓**：spec 第2472行（生存戰 S→C159 廣播）、spec 第2473行（抓兔戰含 `0x00523C6A`＝CA sub_523C6A 互證）；game-handler 第134行＝shield 5000、第736行＝救援完成盾 3000、第892行＝救援0xC 短盾2500、第916行＝針0xE 2500、第943行＝復活短盾2500＋world-state 第1294行＝timebomb transition 2500——**無鍵五盾錨歸屬 game-handler 定案正確**（第四十六輪交叉驗證重錨：五盾原724/880/904/931 因後續輪次加行 +12 漂移、timebomb 錨原誤掛 game-handler 檔，現值全實核）。
 - **A10 證據**：`opcode10-list-request.test.ts` 檔案實存（empty/str/idx 三形狀＝雙包容）✓；二.#1 decomp 錨於 **CA.exe.c 在場實核**：行404501-404505＝`CWebLoginProc` ctor 體 `dword_974D80 = ArgList…`＋`*ArgList = &vftable`、行404512＝`7C2154 CWebLoginProc vftable`（ctor :404504/vtable 7C2154 逐字）✓；`dword_92E2E8`、`sub_4B94A6`、`sub_4BDBF5` 皆在檔 ✓。
 - **B1**＝三.#1（NAT 鎖定「無例外/allowlist 機制」逐字）✓；**B2**＝三.#4（「低於 OWASP 建議（2^17）」逐字）＋README 第24行/spec 第172行（前輪）✓；**B4**＝auth-handler 第778行 `const reentry = session.accounts.length > 0` 逐字＋三.#6 ✓。
 - **B11–B13 合併列**：CPU-DoS（登入鎖定）✓、空密碼建帳（拒絕）✓、shop C31 測試＝`cross-role-auth-observations` 第96-101行「the shop socket ignores it」逐字 ✓。
@@ -461,7 +461,7 @@
 ## 二十七、第二十二輪：四類全盤點三重交叉（缺失・疑慮・硬編碼・未實作）（2026-12-03）
 
 - **盤點法**：零總覽三軸逐列抽取（A18/B18/C19 編號連續無缺口重號）× 程式面獨立重掃（no-op case 掃描＋停用標記 grep＋README/spec 停用散文）× 測試釘交叉。
-- **缺失軸（修正後18）**：A1–A17 狀態全在（第十七~二十一輪抽驗綠）；**❌→✅ 漏列1（第二十二輪）**：獨立 `:3850` 商城埠**直連入場停用**——`shop-social-handler.ts:308`（`C→S38` fail-closed、無附加帳號即忽略、註記「standalone `:3850` … stays unusable」）＋e2e 第5551行釘「can no longer bind `uA` by nickname」＋spec 第958行「直連入場停用」/第1337行/第2636行「直連商城相容性暫時停用」＋README 第19行——**五面在案、報告零提及**（「直連/3850/商城埠/C→S38」掃描 0）→ 補列 **A18**（🔒 安全停用、真實客戶端 flag=0 路徑相容受影響），A 軸頭條 17→18、功能 5→6、總計行同步；section八 功能未實作列同位加列。
+- **缺失軸（修正後18）**：A1–A17 狀態全在（第十七~二十一輪抽驗綠）；**❌→✅ 漏列1（第二十二輪）**：獨立 `:3850` 商城埠**直連入場停用**——`shop-social-handler.ts:308`（`C→S38` fail-closed、無附加帳號即忽略、註記「standalone `:3850` … stays unusable」）＋e2e 第5598行釘「can no longer bind `uA` by nickname」＋spec 第958行「直連入場停用」/第1377行/第2636行「直連商城相容性暫時停用」＋README 第19行——**五面在案、報告零提及**（「直連/3850/商城埠/C→S38」掃描 0）→ 補列 **A18**（🔒 安全停用、真實客戶端 flag=0 路徑相容受影響），A 軸頭條 17→18、功能 5→6、總計行同步；section八 功能未實作列同位加列。
 - **疑慮軸18＋分歧54 ✓**：B1–B18 列數合（⚠11＋✅7）；B15＝43+11=54、∪15＋史述39 驗算（第七輪）綠；B16 catch18/warn3（第五輪）綠。
 - **硬編碼軸19 ✓**：C1–C19 列數合、缺陷0；C3 埠、C12–C16 env14（第二十輪）綠、C18 具名常數（第十二輪）綠。
 - **未實作面（程式直掃）**：純 no-op `case` 全集＝**{104,117,337}**＋`36`（disabled-msg 早退）＋`21` 子集停用（聊天/天梯存活）＝與 A1–A5 五功能**精確對合**；`115/116`＝保守 fail-closed 簡化（B15 fail-closed3 在案）；S→C 側「尚未/停用」標記＝**0**（發送面無未實作）；A7 語意未決＝30/140（非未實作）。
@@ -839,7 +839,7 @@
 - **S→C243 分派掃（spec 第1396行 收窄）**：`sub_5E3AC9`（u16≠246 通用訊息分支，CA 第449967行）→ `sub_484668`（唯一呼叫 CA 第449978行）→ `sub_484465`（唯一呼叫 CA 第139785行）單鏈唯一——已檢視面無第二分派路徑，殘餘＝實機路由。
 - **spec 第619/905行 收窄**：A6/A7 缺失軸閉環（子 opcode 分歧項全數定案或不可考界定）→ 兩處「尚未完整驗證」改閉環註（欄位形以 catalog evidence 為準、TCP/UDP 混列注記保留、舊推定表留供歷史對照）。
 - **spec 第2634行 收窄**：「交接認證仍有漏洞」→ 已加 S→C4 session key 精確比對＋同 IP 離場連續性准入（A10/A11）；保留「其他封包未全面審核、不對不可信玩家開放」。
-- **src「尚未/未實作/unverified」終掃＝6 處全定位零 stale**：auth 第1148行＝C17 fail-closed 使用者文案（by design）、game 第1391/1430行＝115/116 簡化語意與拒信原因（實機面）、room 第1314行＝cmd14 重複扣稅顯示分歧（在案）、world 第1167行＝149[4] 兔子短封包（spec 第2602行 同項）、udp 第203行＝探測效果（手冊 §2）。
+- **src「尚未/未實作/unverified」終掃＝6 處全定位零 stale**：auth 第1148行＝C36 一律拒絕分支使用者文案（by design，case36 首行 S→C59「密碼變更功能尚未開放」）、game 第1391/1430行＝115/116 簡化語意與拒信原因（實機面）、room 第1314行＝cmd14 重複扣稅顯示分歧（在案）、world 第1167行＝149[4] 兔子短封包（spec 第2602行 同項）、udp 第203行＝探測效果（手冊 §2）。
 
 ### 軸2 續2：第三波收窄（同輪）
 - **spec 第1062行**：C→S90 可達性「待驗證」→ 第二十八輪已實證（case90 無 gameMode 閘＋越界安全回退、值域{0,1} bits1-3 恆0、練習房 ready→0 實存可達）——stale 清除；應答值真客戶端行為＝A14。
