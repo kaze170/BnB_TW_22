@@ -1,3 +1,4 @@
+import { isLoopbackAddress } from "./config.ts";
 import { BnbTwV22Server } from "./server.ts";
 
 const server = new BnbTwV22Server();
@@ -12,6 +13,17 @@ console.log(
 console.log(
   `  Channel TCP: ${server.config.bindHost}:${server.config.channelTcpPort}  | MTUDP: :${server.config.channelUdpPort}`,
 );
+console.log(
+  `  Advertised : ${server.config.publicIp} (S->C 7 channel redirect to TCP :${server.config.channelTcpPort})`,
+);
+if (isLoopbackAddress(server.config.publicIp) || isLoopbackAddress(server.config.bindHost)) {
+  console.warn(
+    `  WARNING: a loopback address is configured. This works only when CA.exe runs on this same computer; remote clients need a reachable BNB_PUBLIC_IP and non-loopback BNB_BIND_HOST, plus firewall/NAT access to TCP ${server.config.gatewayTcpPort} and ${server.config.channelTcpPort}.`,
+  );
+}
+if (server.config.traceTcpPackets) {
+  console.log("  TCP Trace : enabled (session/role/peer/opcode/length/counts only; no packet payloads or credentials)");
+}
 console.log(`  UDP policy : ${server.config.udpDatagramMode} (not authentication)`);
 console.log(`  Shop   TCP : ${server.config.bindHost}:${server.config.guildTcpPort}`);
 console.log(

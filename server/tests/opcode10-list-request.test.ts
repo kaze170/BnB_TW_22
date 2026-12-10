@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { newC2SPacket, SimulatedBnbClient } from "../src/net/client-simulator.ts";
 import { BnbTwV22Server } from "../src/server.ts";
 import { KEY_STR_SEEDS } from "../src/crypto/cipher.ts";
+import { expectNoOpcodeAfterServerBarrier, waitForServerPacketBarrier } from "./test-helpers.ts";
 
 function testServer() {
   return new BnbTwV22Server({
@@ -23,17 +24,18 @@ async function loginClient(server: BnbTwV22Server, nick: string): Promise<Simula
   const login = newC2SPacket(2);
   login.writeU8(1).writeKeyStr(account.loginId, KEY_STR_SEEDS.LOGIN_ID).writeKeyStr("pw", KEY_STR_SEEDS.LOGIN_PW);
   client.send(login);
-  const s4 = await client.waitForOpcode(4, 600);
+  const s4 = await client.waitForOpcode(4);
   expect(s4.readU8()).toBe(0);
   return client;
 }
 
 async function expectListAnswer(client: SimulatedBnbClient): Promise<void> {
-  const list = await client.waitForOpcode(10, 600);
+  const list = await client.waitForOpcode(10);
   expect(list.readU8()).toBe(1); // S->C 10 [u8(1), SmartStream(channel2)]
-  const counts = await client.waitForOpcode(12, 600);
+  const counts = await client.waitForOpcode(12);
   expect(counts.readU16()).toBeGreaterThan(0); // S->C 12 [u16 chCnt, ...]
-  await expect(client.waitForOpcode(7, 150)).rejects.toThrow("Timed out");
+  await waitForServerPacketBarrier(client);
+  expect(client.hasOpcode(7)).toBe(false);
 }
 
 test("empty C->S 10 answers the channel list (S->C 10 + S->C 12), not a redirect", async () => {
@@ -79,14 +81,14 @@ test("4-byte small-index C->S 10 keeps answering the S->C 7 select redirect", as
     const client = await loginClient(server, "opcode10-idx-select");
     try {
       client.send(newC2SPacket(10).writeU32(1));
-      const redirect = await client.waitForOpcode(7, 600);
+      const redirect = await client.waitForOpcode(7);
       expect(redirect.readU8()).toBe(1); // status = allow
       expect(redirect.readU8()).toBe(0); // worldId
       expect(redirect.readU32()).toBe(1); // channelIdx (target 2 -> wire 1)
       redirect.readU32();
       redirect.readU16();
-      await expect(client.waitForOpcode(10, 150)).rejects.toThrow("Timed out");
-      await expect(client.waitForOpcode(12, 150)).rejects.toThrow("Timed out");
+      await expectNoOpcodeAfterServerBarrier(client, 10);
+      expect(client.hasOpcode(12)).toBe(false);
     } finally {
       client.close();
     }

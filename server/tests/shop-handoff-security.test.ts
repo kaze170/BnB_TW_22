@@ -96,8 +96,11 @@ test("stage lifecycle opcodes (269/316/317/319/321/324/325/328) fail-closed on u
       expect(session.accounts).toHaveLength(0);
       // no replies: 0 (316 ack), 17 (269 shop ack), 269 (319 market ack),
       // 272 (market listings) — all previously reachable without accounts.
+      // The S->C 18 heartbeat is an in-order barrier: all earlier lifecycle
+      // requests were dispatched before this point, so no short silence timer
+      // is needed to prove the server stayed quiet.
       for (const op of [0, 17, 269, 272]) {
-        await expect(client.waitForOpcode(op, 150)).rejects.toThrow();
+        expect(client.hasOpcode(op)).toBe(false);
       }
     }
     expect(server.router.failedOpcodes.size).toBe(0);

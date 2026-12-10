@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { BnbTwV22Server } from "../src/server.ts";
 import { newC2SPacket, SimulatedBnbClient } from "../src/net/client-simulator.ts";
 import { KEY_STR_SEEDS } from "../src/crypto/cipher.ts";
+import { expectNoOpcodeAfterServerBarrier } from "./test-helpers.ts";
 
 // Regression for the previous unauthenticated password-change vulnerability.
 test("C2S 36 rejects unauthenticated password updates, including old and client-shaped payloads", async () => {
@@ -113,7 +114,7 @@ test("C2S 3 is login-connection only and its probes share the register enumerati
     // Non-login roles never get a reply (role gate before any db read).
     await shop.connect("127.0.0.1", server.config.guildTcpPort);
     shop.send(newC2SPacket(3).writeStr("probe-target"));
-    await expect(shop.waitForOpcode(5, 150)).rejects.toThrow();
+    await expectNoOpcodeAfterServerBarrier(shop, 5);
     // Login connection: exists=1 for a real account.
     const first = newC2SPacket(3);
     first.writeStr("probe-target");
@@ -158,7 +159,7 @@ test("C2S 27 guild emblem needs an attached account while the region report stay
     const early = newC2SPacket(27);
     early.writeU32(777).writeU16(3);
     client.send(early);
-    await expect(client.waitForOpcode(33, 150)).rejects.toThrow();
+    await expectNoOpcodeAfterServerBarrier(client, 33);
     // After login (account attached): the emblem request is answered.
     const login = newC2SPacket(2);
     login.writeU8(1).writeKeyStr(acct.loginId, KEY_STR_SEEDS.LOGIN_ID).writeKeyStr("pw", KEY_STR_SEEDS.LOGIN_PW);

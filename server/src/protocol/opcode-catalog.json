@@ -2250,7 +2250,7 @@
       "clientAudit": {
         "scope": "selected-client-callsites-only",
         "wire": "sub_4E8DC1 經 sub_57B69C 初始化 108，再用虛擬方法 +32/+36 依序寫 tag、16 位欄位、4 個 byte 欄位、16 位欄位；寬度依現有寫入器與參數型別推定，vtable 仍須獨立核對。sub_4EE238 將水球移動參數排入此快取。",
-        "server": "至少 9 bytes 作移動水球並送 S→C 139；不足 9 bytes 作載入就緒——全 decomp 唯一 108 發送者 sub_4E8DC1 固定 9 bytes（快取閘、寫滿7欄），無任何短形／空負載發送者，該路徑為伺服器防禦性死碼；真機載入就緒真徑＝C→S 111 []（0x004EBAA0 載入握手）。",
+        "server": "至少 9 bytes 作移動水球並送 S→C 139；不足 9 bytes 在伺服器中走防禦分支。已檢視 CA decomp 僅找到 sub_4E8DC1 固定 9 bytes 發送路徑（快取閘、寫滿7欄），未找到短形／空負載發送者；這是靜態盤點，不是封包觀測。已檢視 CA decomp 將 C→S 111 []（0x004EBAA0）指向載入握手，但此為靜態推論；伺服器模擬按每 session 首包處理，真實客戶端時序待 A14。",
         "sources": [
           {
             "address": "0x004E8DC1",
@@ -2424,7 +2424,7 @@
       "serverCases": [
         "server/src/handlers/game-handler.ts:530"
       ],
-      "knownDisagreement": "規格表：開始確認；game-handler 依內容另處理場地道具；空形（<3B）＝真機載入握手——每 session 首個發 S→C 135+136（initSentSessions 一次性），心跳維持 S→C 125。"
+      "knownDisagreement": "規格表：開始確認；game-handler 依內容另處理場地道具。已檢視 CA decomp 將空形（<3B）指向載入握手；伺服器模擬於每 session 首個空形送 S→C 135+136（initSentSessions 一次性），後續維持 S→C 125 心跳。這是靜態推論＋伺服器模擬，不是現場封包觀測；真實客戶端時序待 A14。"
     },
     {
       "opcode": 112,
@@ -2895,13 +2895,13 @@
     {
       "opcode": 131,
       "key": "C2S_131",
-      "name": "水柱炸毀軟磚與生成掉落物清單上報（詳見 6.2）",
+      "name": "水柱破磚／物型回報；伺服器純解析、不依回報清磚或建 drop（詳見 6.2）",
       "nameBasis": "spec-6.1",
       "inRegistry": true,
       "inCompatList": false,
       "inSpec": true,
-      "specSenderAndShape": "0x004F1525 / 0x004F17A1:[u8 cnt, cnt×[u8 x, u8 y, u8 drop_item_idx]]",
-      "specDescription": "水柱炸毀軟磚與生成掉落物清單上報（詳見 6.2）",
+      "specSenderAndShape": "0x004F1525 / 0x004F17A1:[u8 cnt, cnt×[u8 itemTypeId, u8 colX, u8 rowY]]",
+      "specDescription": "水柱破磚／物型回報；伺服器純解析、不依回報清磚或建 drop（詳見 6.2）",
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
@@ -3014,13 +3014,13 @@
     {
       "opcode": 138,
       "key": "C2S_138",
-      "name": "批次地圖方塊狀態同步",
+      "name": "Bula 塗地／領地格回報；伺服器要求本人活躍席並回 S->C 178，座位閘不驗證格位的實際來源",
       "nameBasis": "spec-6.1",
       "inRegistry": true,
       "inCompatList": false,
       "inSpec": true,
-      "specSenderAndShape": "0x004E9C99:[u8 mode, u8 cnt, cnt×[u8 x, u8 y]]",
-      "specDescription": "批次地圖方塊狀態同步",
+      "specSenderAndShape": "0x004E9C99:[u8 slotIdx, u8 cnt, cnt×[u8 x, u8 y]]",
+      "specDescription": "Bula 塗地／領地格回報；伺服器要求本人活躍席並回 S->C 178，座位閘不驗證格位的實際來源",
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
@@ -3031,13 +3031,13 @@
     {
       "opcode": 139,
       "key": "C2S_139",
-      "name": "怪物模式關卡波次完整狀態同步 (0x4FAF56)",
+      "name": "Bula 圈地／獎勵回報；伺服器要求本人活躍席並回 S->C 179",
       "nameBasis": "spec-6.1",
       "inRegistry": true,
       "inCompatList": false,
       "inSpec": true,
-      "specSenderAndShape": "0x004FAF56:[u8 wave, u8 st, u8 a, u8 cnt1, cnt1×u8, u8 cnt2, cnt2×[u8 u8 u8]]",
-      "specDescription": "怪物模式關卡波次完整狀態同步 (0x4FAF56)",
+      "specSenderAndShape": "0x004FAF56:[u8 slotIdx, u8 cnt, cnt×[u8 x, u8 y], u8 bonusDropCnt, bonusDropCnt×[u8 itemType, u8 rowY, u8 colX]]",
+      "specDescription": "Bula 圈地／獎勵回報；伺服器要求本人活躍席並回 S->C 179",
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
@@ -3048,13 +3048,13 @@
     {
       "opcode": 140,
       "key": "C2S_140",
-      "name": "怪物掉落寶箱開啟請求",
+      "name": "Bula 全滿／最終 tally 結算請求；伺服器按目前領地 tally 計分，限活躍參賽 session",
       "nameBasis": "spec-6.1",
       "inRegistry": true,
       "inCompatList": false,
       "inSpec": true,
-      "specSenderAndShape": "0x004FB764:[u8 box_idx]",
-      "specDescription": "怪物掉落寶箱開啟請求",
+      "specSenderAndShape": "0x004FB764:[u8(0)]",
+      "specDescription": "Bula 全滿／最終 tally 結算請求；伺服器按目前領地 tally 計分，限活躍參賽 session",
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
@@ -3065,13 +3065,13 @@
     {
       "opcode": 141,
       "key": "C2S_141",
-      "name": "角色特殊動作同步",
+      "name": "怪物魂／蛋掉落回報或場內道具拾取（兩種負載分支不可混為一種 schema）",
       "nameBasis": "spec-6.1",
       "inRegistry": true,
       "inCompatList": false,
       "inSpec": true,
-      "specSenderAndShape": "0x0058585E:[u8 u8 u8]",
-      "specDescription": "角色特殊動作同步",
+      "specSenderAndShape": "0x0058585E:[u8 itemType, u8 rowY, u8 colX]（魂／蛋掉落回報）；另有拾取形 [u8 slotIdx, u8 cellIdx, u8 itemTypeId]",
+      "specDescription": "怪物魂／蛋掉落回報或場內道具拾取（兩種負載分支不可混為一種 schema）",
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
@@ -3082,13 +3082,13 @@
     {
       "opcode": 142,
       "key": "C2S_142",
-      "name": "請求強制全場狀態重同步",
+      "name": "坐騎解除／刺蝟彈出坐騎道具至地面（伺服器廣播 S->C 181）",
       "nameBasis": "spec-6.1",
       "inRegistry": true,
       "inCompatList": false,
       "inSpec": true,
-      "specSenderAndShape": "0x004E8A8A:[]",
-      "specDescription": "請求強制全場狀態重同步",
+      "specSenderAndShape": "0x004E8A8A:[u8 slotIdx, u8 mountItemTypeId, u8 dstRowY, u8 dstColX]",
+      "specDescription": "坐騎解除／刺蝟彈出坐騎道具至地面（伺服器廣播 S->C 181）",
       "clientEvidence": null,
       "clientAudit": null,
       "serverCases": [
@@ -7480,7 +7480,7 @@
       "specClientReads": "0x4F93D6:[u8 u8 LOOP{ u8 u8 u8 u8 LOOP{ u8 u8 u8 u8]",
       "serverBuilders": [],
       "serverLiteralWriters": [
-        "server/src/handlers/game-handler.ts:1737",
+        "server/src/handlers/game-handler.ts:1738",
         "server/src/models/world-state.ts:1072"
       ],
       "serverComments": [],

@@ -93,10 +93,12 @@ export class BnbTwV22Server {
             },
             (opcode, len) => {
               this.world.logPacket("S->C", session, opcode, len);
+              this.traceTcpPacket("S->C", session, opcode, len);
             },
           );
           socket.data = { session };
           this.world.sessions.set(session.sessionId, session);
+          this.traceTcpConnection("OPEN", session);
 
           // Immediately transmit `CSendPacketConnect` (`0x006969F0` + `0x005D86DD`)
           session.sendHandshake(this.config.publicIp);
@@ -130,7 +132,9 @@ export class BnbTwV22Server {
             const packets = session.codec.feedData(chunk);
             for (const pkt of packets) {
               session.packetsIn++;
-              this.world.logPacket("C->S", session, pkt.opcode, pkt.reader.remaining + 2);
+              const packetBytes = pkt.reader.remaining + 2;
+              this.world.logPacket("C->S", session, pkt.opcode, packetBytes);
+              this.traceTcpPacket("C->S", session, pkt.opcode, packetBytes);
               this.router.dispatch(session, pkt.opcode, pkt.reader, this.world);
               // socket.end() is asynchronous; do not dispatch later frames
               // already decoded from this chunk after a handler rejects it.
@@ -146,6 +150,7 @@ export class BnbTwV22Server {
         },
         close: (socket) => {
           const session = socket.data?.session;
+          if (session) this.traceTcpConnection("CLOSE", session);
           if (session && this.world.sessions.get(session.sessionId) === session) {
             this.world.removeSession(session);
           }
@@ -234,7 +239,7 @@ export class BnbTwV22Server {
     // Start 20Hz authoritative match loop
     this.world.startTickLoop();
 
-    // Start Live Preview HTTP Dashboard & Telemetry API (`0.0.0.0:8080`)
+    // Start the optional Live Preview dashboard and telemetry API when enabled.
     if (this.config.adminHttpPort >= 0) {
       this.httpServer = Bun.serve({
         hostname: this.config.bindHost,
@@ -277,5 +282,21 @@ export class BnbTwV22Server {
     this.world.loginUdp = this.world.channelUdp = null;
     attempt(() => this.db.close());
     if (errors.length) throw new AggregateError(errors, "Failed to close some server resources");
+  }
+
+  /** Opt-in diagnostics deliberately log metadata only, never packet contents. */
+  private traceTcpPacket(dir: "C->S" | "S->C", session: PlayerSession, opcode: number, len: number): void {
+    if (!this.config.traceTcpPackets) return;
+    console.info(
+      `[TCP TRACE] ${dir} role=${session.role} session=${session.sessionId} peer=${session.remoteIp} opcode=${opcode} len=${len}`,
+    );
+  }
+
+  private traceTcpConnection(event: "OPEN" | "CLOSE", session: PlayerSession): void {
+    if (!this.config.traceTcpPackets) return;
+    const counts = event === "CLOSE" ? ` packetsIn=${session.packetsIn} packetsOut=${session.packetsOut}` : "";
+    console.info(
+      `[TCP TRACE] ${event} role=${session.role} session=${session.sessionId} peer=${session.remoteIp}${counts}`,
+    );
   }
 }

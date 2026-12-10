@@ -26,6 +26,7 @@ import {
 import { ServerPacketCodec } from "../src/net/tcp-framing.ts";
 import { decodeMtUdpFrame, encodeMtUdpFrame } from "../src/net/udp-server.ts";
 import { BnbTwV22Server } from "../src/server.ts";
+import { expectNoOpcodeAfterServerBarrier, waitForCondition, waitForServerPacketBarrier } from "./test-helpers.ts";
 import {
   StageId,
   buildBillingBrowserPacketS2C201,
@@ -329,7 +330,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       probe[0] = 2;
       new DataView(probe.buffer).setUint32(1, acct1.uid, true);
       udpClient.send(probe, server.config.channelUdpPort, "127.0.0.1");
-      await new Promise((res) => setTimeout(res, 60));
+      await waitForCondition(() => natReplyReceived, "legacy UDP endpoint discovery reply");
       expect(natReplyReceived).toBe(true);
       udpClient.close();
 
@@ -400,8 +401,9 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       expect(r138.readU8()).toBe(0);
 
       // Soft block break (`C->S 131`) is parse-only: a client report must
-      // not clear blocks or spawn items (clients apply both locally from the
-      // shared rngSeed). White-box the drop, then pick it up (`C->S 141`).
+      // not clear blocks or spawn items. The reviewed client builder samples
+      // reported item types via CRT rand; display-side generation is unverified.
+      // White-box the drop, then pick it up (`C->S 141`).
       const t4Sess = server.world.sessionsByUid.get(acct1.uid)!;
       const t4Match = server.world.roomsByChannel.get(t4Sess.channelId)!.get(t4Sess.roomNo)!.match!;
       t4Match.blockGrid[4 * 15 + 5] = 220; // Soft BoxOrange at (5, 4)
@@ -411,7 +413,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       brk.writeU8(5); // colX
       brk.writeU8(4); // rowY
       p1.send(brk);
-      await new Promise((res) => setTimeout(res, 20));
+      await waitForServerPacketBarrier(p1);
       expect(t4Match.blockGrid[4 * 15 + 5]).toBe(220); // parse-only: block intact
       expect(t4Match.drops.has("5,4")).toBe(false); // parse-only: no item spawn
       t4Match.drops.set("5,4", { dropUid: 4 * 15 + 5, tileX: 5, tileY: 4, itemTypeId: 1 });
@@ -737,7 +739,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
     });
     udpProbeSock.send(probeOp2, server.config.gatewayUdpPort, "127.0.0.1");
     udpProbeSock.send(probeOp5, server.config.channelUdpPort, "127.0.0.1");
-    await new Promise((r) => setTimeout(r, 60));
+    await waitForCondition(() => echoedFrames.length >= 2, "both UDP probe echoes");
     udpProbeSock.close();
     expect(echoedFrames.some((f) => [...f].join(",") === "3,0,2,14")).toBe(true);
     expect(echoedFrames.some((f) => [...f].join(",") === "3,0,5,27")).toBe(true);
@@ -861,7 +863,10 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       bindProbe[0] = 2;
       new DataView(bindProbe.buffer).setUint32(1, u2.uid, true);
       udp2.send(bindProbe, server.config.channelUdpPort, "127.0.0.1");
-      await new Promise((r) => setTimeout(r, 40));
+      await waitForCondition(
+        () => server.channelUdp!.peersByUid.get(u2.uid)?.port === udp2.port,
+        "UDP peer endpoint registration",
+      );
 
       const moveInner = new Uint8Array(10);
       const mdv = new DataView(moveInner.buffer);
@@ -880,7 +885,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       rdv.setUint32(4, u2.uid, false);
       relayPkt.set(mtMove, 8);
       udp1.send(relayPkt, server.config.channelUdpPort, "127.0.0.1");
-      await new Promise((r) => setTimeout(r, 60));
+      await waitForCondition(() => relayedInner !== null, "UDP relay delivery");
 
       expect(relayedInner).not.toBeNull();
       const match = server.world.roomsByChannel.get(1)!.get(roomNo)!.match!;
@@ -1055,7 +1060,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       pveRt7a.pixelY = 0;
       p1.clearOpcode(165);
       p1.send(lucciPick);
-      await expect(p1.waitForOpcode(165, 300)).rejects.toThrow("Timed out waiting for S->C 165");
+      await expectNoOpcodeAfterServerBarrier(p1, 165);
       pveRt7a.pixelX = 120;
       pveRt7a.pixelY = 120;
       p1.send(lucciPick);
@@ -1573,7 +1578,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       expect(r181c.readU8()).toBe(placedUid118); // colX (range-checked tile byte)
       expect(match.bombs.get(placedUid118)?.tileX).toBe(2); // UNMOVED
       expect(match.bombs.get(placedUid118)?.tileY).toBe(1); // UNMOVED
-      await expect(c2.waitForOpcode(139, 150)).rejects.toThrow("Timed out waiting for S->C 139");
+      await expectNoOpcodeAfterServerBarrier(c2, 139);
       c2.clearOpcode(139);
       c2.clearOpcode(181);
 
@@ -2424,7 +2429,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       netTelemetry.writeU16(monsters[0]!.monsterUid);
       netTelemetry.writeZeros(20);
       c1.send(netTelemetry);
-      await Bun.sleep(25);
+      await waitForServerPacketBarrier(c1);
       expect(monsters[0]!.alive).toBe(true);
 
       // TCP-level regression: a high-bit alias for our own slot must not
@@ -3215,7 +3220,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       const resCross = newC2SPacket(144);
       resCross.writeU8(1); // seat 1, sent by c1 (seat 0)
       c1.send(resCross);
-      await expect(c1.waitForOpcode(157, 300)).rejects.toThrow("Timed out waiting for S->C 157");
+      await expectNoOpcodeAfterServerBarrier(c1, 157);
 
       // Immediate Resurrection (`C->S 144 [u8(1)] -> S->C 156 + S->C 157 + S->C 159`)
       c1.clearOpcode(157);
@@ -4205,7 +4210,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       p310.writeU8(0);
       pA.send(p310);
       pA.send(newC2SPacket(338));
-      await new Promise((res) => setTimeout(res, 25));
+      await waitForServerPacketBarrier(pA);
       expect(sessA.lastGachaponPreview).toBeNull();
       expect(sessA.giftNoticeAcked).toBe(true);
       expect(sessA.lastStageTelemetryAtMs).toBeGreaterThan(0);
@@ -4299,9 +4304,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       add2p.writeKeyStr("bravo_sub2p", KEY_STR_SEEDS.LOGIN_ID);
       add2p.writeKeyStr("pw1234", KEY_STR_SEEDS.LOGIN_PW);
       pB.send(add2p);
-      await expect(pB.waitForOpcode(16, 600)).rejects.toThrow(
-        "Timed out waiting for S->C 16",
-      );
+      await expectNoOpcodeAfterServerBarrier(pB, 16);
       expect(server.world.sessionsByUid.get(uB.uid)!.accounts).toHaveLength(1);
 
       // ======================================================================
@@ -4345,7 +4348,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       p148Ack.writeU32(uA.uid);
       p148Ack.writeU8(7);
       pA.send(p148Ack);
-      await new Promise((res) => setTimeout(res, 25));
+      await waitForServerPacketBarrier(pA);
       expect(coopRoom.match!.players.get(0)!.clientReadyAck).toBe(true);
       expect(coopRoom.match!.players.get(0)!.statTelemetry).toEqual([100, 200, 300, 400, 500]);
       expect(coopRoom.match!.lastResultAck?.subCode).toBe(7);
@@ -4378,7 +4381,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       const ack129 = newC2SPacket(129);
       ack129.writeU8(1);
       pA.send(ack129);
-      await new Promise((res) => setTimeout(res, 20));
+      await waitForServerPacketBarrier(pA);
       expect(coopRoom.match!.bonusStageAckSlots?.has(0)).toBe(true);
 
       // Return from Bonus Stage (`S->C 166` Mode `0` `sub_4F439E`: `[u8(0), u32 rngSeed]`)!
@@ -4418,7 +4421,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       const ack130 = newC2SPacket(130);
       ack130.writeU8(1);
       pA.send(ack130);
-      await new Promise((res) => setTimeout(res, 20));
+      await waitForServerPacketBarrier(pA);
       expect(coopRoom.match!.nextStageAckSlots?.has(0)).toBe(true);
 
       // `C->S 153` is a parse-only stage-clear ACK: it must not settle the
@@ -5072,7 +5075,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       c114.writeU8(4); // colX
       c114.writeU8(6); // rowY
       wA.send(c114);
-      await Bun.sleep(20);
+      await waitForServerPacketBarrier(wA);
       expect(match10.lastStageSyncSnapshot?.objects).toHaveLength(2);
       expect(match10.lastStageSyncSnapshot?.objects[0]).toEqual({ colX: 3, rowY: 5 });
       expect(match10.lastStageSyncSnapshot?.objects[1]).toEqual({ colX: 4, rowY: 6 });
@@ -5609,8 +5612,8 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       shopSock.send(p38);
       shopSock.send(newC2SPacket(14).writeU32(0x5a17).writeU32(0));
       expect((await shopSock.waitForOpcode(18)).readU32()).toBe(0x5a17);
-      await expect(shopSock.waitForOpcode(224, 150)).rejects.toThrow();
-      await expect(cA.waitForOpcode(17, 150)).rejects.toThrow();
+      expect(shopSock.hasOpcode(224)).toBe(false);
+      await expectNoOpcodeAfterServerBarrier(cA, 17);
 
       cA.clearOpcode(109);
       const ret82 = newC2SPacket(82);
@@ -5662,7 +5665,10 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
         const inner = new Uint8Array([0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0xc8, 0x00, 0xf0]);
         const framed = encodeMtUdpFrame(inner);
         udpSock.send(Buffer.from(framed), server.config.channelUdpPort, "127.0.0.1");
-        await Bun.sleep(25);
+        await waitForCondition(
+          () => roomKart.match?.players.get(0)?.pixelX === 200,
+          "UDP movement update in kart match",
+        );
         expect(roomKart.match?.players.get(0)?.pixelX).toBe(200);
         expect(roomKart.match?.players.get(0)?.pixelY).toBe(240);
       } finally {
@@ -5810,6 +5816,15 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       cB.send(rdyB2);
       await cA.waitForOpcode(107);
 
+      // Put cB into observer mode via the room handler. Observers retain a
+      // room slot and enter Game stage, but have no active match runtime.
+      const observerB = newC2SPacket(98);
+      observerB.writeU8(1);
+      cB.send(observerB);
+      await waitForServerPacketBarrier(cB);
+      const roomBeforeBula = server.world.roomsByChannel.get(sA.channelId)!.get(sA.roomNo)!;
+      expect(roomBeforeBula.slots.find((slot) => slot.slotIdx === bSlot)!.team).toBe(8);
+
       cA.clearOpcode(113);
       cB.clearOpcode(113);
       const stBula = newC2SPacket(93);
@@ -5839,11 +5854,12 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       // never settles while the match clock still has time left.
       cA.clearOpcode(148);
       cA.send(newC2SPacket(120));
-      await expect(cA.waitForOpcode(148, 300)).rejects.toThrow("Timed out waiting for S->C 148");
+      await expectNoOpcodeAfterServerBarrier(cA, 148);
       expect(bulaMatch.finished).toBe(false);
 
       // Own-seat only: `C->S 138/139` claiming another player's slot is
       // dropped whole — tiles below are never credited to seat 1.
+      expect(bulaMatch.players.has(bSlot)).toBe(false); // cB is a spectator, not an active participant
       const sp138 = newC2SPacket(138);
       sp138.writeU8(1); // cA (seat 0) claims for seat 1
       sp138.writeU8(1);
@@ -5856,47 +5872,95 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       sp139.writeU8(8);
       sp139.writeU8(8);
       cA.send(sp139);
-      await new Promise((r) => setTimeout(r, 120));
+      await waitForServerPacketBarrier(cA);
       expect(bulaMatch.bulaTerritory.get("9,9")).toBeUndefined();
       expect(bulaMatch.bulaTerritory.get("8,8")).toBeUndefined();
       expect(bulaMatch.finished).toBe(false);
+
+      // A spectator still owns a room slot. It must not paint/capture cells or
+      // prematurely settle the match via the Bula final-tally request.
+      cA.clearOpcode(148);
+      cB.clearOpcode(148);
+      cA.clearOpcode(178);
+      cB.clearOpcode(178);
+      cA.clearOpcode(179);
+      cB.clearOpcode(179);
+      const spectator138 = newC2SPacket(138);
+      spectator138.writeU8(bSlot);
+      spectator138.writeU8(1);
+      spectator138.writeU8(9);
+      spectator138.writeU8(9);
+      cB.send(spectator138);
+      const spectator139 = newC2SPacket(139);
+      spectator139.writeU8(bSlot);
+      spectator139.writeU8(1);
+      spectator139.writeU8(8);
+      spectator139.writeU8(8);
+      cB.send(spectator139);
+      const spectator140 = newC2SPacket(140);
+      spectator140.writeU8(0);
+      cB.send(spectator140);
+      await waitForServerPacketBarrier(cB);
+      expect(bulaMatch.bulaTerritory.get("9,9")).toBeUndefined();
+      expect(bulaMatch.bulaTerritory.get("8,8")).toBeUndefined();
+      expect(bulaMatch.finished).toBe(false);
+      expect(cA.hasOpcode(148)).toBe(false);
+      expect(cB.hasOpcode(148)).toBe(false);
+      expect(cB.hasOpcode(178)).toBe(false);
+      expect(cB.hasOpcode(179)).toBe(false);
 
       // `CBulaComponent` `C->S 138` -> `S->C 178` & `C->S 139` (with bonus drop) -> `S->C 179` & `C->S 140` -> `S->C 148`
       cB.clearOpcode(178);
       const b138 = newC2SPacket(138);
       b138.writeU8(0);
-      b138.writeU8(2);
+      b138.writeU8(3);
       b138.writeU8(2);
       b138.writeU8(2);
       b138.writeU8(3);
       b138.writeU8(2);
+      b138.writeU8(255); // out-of-bounds paint report is dropped, not echoed
+      b138.writeU8(255);
       cA.send(b138);
       const r178 = await cB.waitForOpcode(178);
-      expect(r178.readU8()).toBe(2);
+      expect(r178.readU8()).toBe(2); // only the two in-bounds points are rebroadcast
       expect(r178.readU8()).toBe(2);
       expect(r178.readU8()).toBe(2);
       expect(r178.readU8()).toBe(0);
+      expect(r178.readU8()).toBe(3);
+      expect(r178.readU8()).toBe(2);
+      expect(r178.readU8()).toBe(0);
+      expect(r178.remaining).toBe(0);
       expect(bulaMatch.bulaTerritory.get("2,2")).toBe(0); // own-seat paint IS credited
+      expect(bulaMatch.bulaTerritory.get("255,255")).toBeUndefined();
 
       cB.clearOpcode(179);
       const b139 = newC2SPacket(139);
       b139.writeU8(0);
-      b139.writeU8(1);
+      b139.writeU8(2);
       b139.writeU8(4);
       b139.writeU8(4);
-      b139.writeU8(1); // 1 bonus drop!
+      b139.writeU8(255); // out-of-bounds territory report is ignored
+      b139.writeU8(255);
+      b139.writeU8(2); // two reported bonus drops; only in-bounds coordinates echo
       b139.writeU8(2); // Skate
       b139.writeU8(4);
       b139.writeU8(4);
+      b139.writeU8(2); // out-of-bounds bonus drop is omitted
+      b139.writeU8(255);
+      b139.writeU8(255);
       cA.send(b139);
       const r179 = await cB.waitForOpcode(179);
       expect(r179.readU8()).toBe(0);
-      expect(r179.readU8()).toBe(1);
+      expect(r179.readU8()).toBe(1); // one in-bounds territory coordinate echoed
       expect(r179.readU8()).toBe(4);
       expect(r179.readU8()).toBe(4);
       expect(r179.readU8()).toBe(10);
-      expect(r179.readU8()).toBe(1); // 1 bonus drop echoed!
+      expect(r179.readU8()).toBe(1); // one in-bounds bonus drop echoed
       expect(r179.readU8()).toBe(2);
+      expect(r179.readU8()).toBe(4);
+      expect(r179.readU8()).toBe(4);
+      expect(r179.remaining).toBe(0);
+      expect(bulaMatch.bulaTerritory.get("255,255")).toBeUndefined();
 
       cA.clearOpcode(148);
       const b140 = newC2SPacket(140);
@@ -6866,7 +6930,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
       echo320.writeStr(echoLabel);
       echo320.writeU32(tokB);
       c1.send(echo320);
-      await Bun.sleep(25);
+      await waitForServerPacketBarrier(c1);
       expect(sess1AfterLadder.lastSecurityEcho).toEqual({
         tokenA: 0x12345678,
         label: "TW_V22_ECHO",
@@ -8169,7 +8233,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
     return { room: room!, p2Slot };
   }
 
-  test("22.1 CA.exe closed-set protocol closure: 178 C->S · 242 S->C · 5 MTUDP (100%)", () => {
+  test("22.1 CA.exe protocol registry counts (catalog-only): 178 C->S · 242 S->C · 5 MTUDP", () => {
     const cov = getProtocolCoverageSummary();
     expect(cov.c2sClientTotal).toBe(178);
     expect(cov.c2sClientImplemented).toBe(178);
@@ -8188,7 +8252,7 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
     expect([...NOOP_ACK_S2C_OPCODES].sort((a, b) => a - b)).toEqual([14, 55]);
   });
 
-  test("22.2 /api/protocol exposes the full closed-set registry over HTTP", async () => {
+  test("22.2 /api/protocol exposes the registered opcode inventory over HTTP", async () => {
     const res = await fetch(
       `http://127.0.0.1:${server.config.adminHttpPort}/api/protocol`,
     );
@@ -8350,8 +8414,8 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
     p.writeU32(foreign);
     p.writeU16(5);
     cl.send(p);
-    await expect(cl.waitForOpcode(78, 150)).rejects.toThrow("Timed out");
-    await expect(cl.waitForOpcode(262, 150)).rejects.toThrow("Timed out");
+    await expectNoOpcodeAfterServerBarrier(cl, 78);
+    expect(cl.hasOpcode(262)).toBe(false);
     const still = server.db.getEquippedItems(uid);
     expect(still).toHaveLength(1);
     expect(still[0]!.itemUid).toBe(owned.itemUid);
@@ -8363,8 +8427,8 @@ describe("BnB Taiwan v22 Server — Crypto, Archives & Full E2E Gameplay", () =>
     badSlot.writeU32(owned.itemUid);
     badSlot.writeU16(99);
     cl.send(badSlot);
-    await expect(cl.waitForOpcode(78, 150)).rejects.toThrow("Timed out");
-    await expect(cl.waitForOpcode(262, 150)).rejects.toThrow("Timed out");
+    await expectNoOpcodeAfterServerBarrier(cl, 78);
+    expect(cl.hasOpcode(262)).toBe(false);
     expect(server.db.getEquippedItems(uid)).toHaveLength(1);
     cl.close();
   });

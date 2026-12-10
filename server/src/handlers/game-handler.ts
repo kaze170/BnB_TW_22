@@ -551,13 +551,13 @@ export function handleGamePacket(
           return true;
         }
         const mySlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
-        // Real-client load handshake: `C->S 111 []` is the only proven ready
-        // signal (the old short `C->S 108` trigger has no sender in the
-        // client at all — single 9-byte builder). `S->C 135` is the sole
-        // source of match durations / UDP relay (S->C 113 carries neither),
-        // so the first handshake per session receives game init once;
-        // periodic heartbeats must not re-send it. Short-108 stays as a
-        // defensive fallback with its original per-packet behaviour.
+        // Static review of the selected CA decomp identifies empty `C->S 111`
+        // as the load-handshake candidate; a live-client trace has not yet
+        // confirmed the runtime sequence. The reviewed client has one fixed
+        // 9-byte `C->S 108` sender, so the shorter server fallback stays
+        // defensive. Since `S->C 135` carries match durations / UDP relay
+        // (`S->C 113` carries neither), the server model sends game init once
+        // on each session's first empty 111; repeated heartbeats do not resend.
         if (opcode === 111 && !match.finished && !(match.initSentSessions?.has(session.sessionId))) {
           (match.initSentSessions ??= new Set<number>()).add(session.sessionId);
           session.sendPacket(buildGameInitPacketS2C135(match, world));
@@ -1389,19 +1389,19 @@ export function handleGamePacket(
       return true;
 
     // C->S 115/116 remain a simplified, unverified damage interpretation.
-    // Require the exact claimed slot to belong to this session, including
-    // either local player in a 2P session, and to exist in the match. This
-    // prevents crediting another session but does not establish that the hit
-    // occurred: a client can still fabricate hits using its own slot.
+    // Require the claimed slot to belong to this session and be an active
+    // non-observer match slot; its runtime must still be alive and untrapped.
+    // This prevents cross-session credit but does not establish that a hit
+    // occurred: a client can still fabricate adjacent hits using its own slot.
     case 115:
     case 116: {
       if (session.stageId !== StageId.Game || !room || !match || match.finished) return true;
       if (r.remaining < (opcode === 116 ? 3 : 4)) return true;
       const monUid = opcode === 116 ? r.readU8() : r.readU16();
       const attackerSlot = r.readU16();
-      if (!room.slots.some((slot) => slot.sessionId === session.sessionId && slot.slotIdx === attackerSlot)) return true;
+      if (!room.slots.some((slot) => slot.sessionId === session.sessionId && slot.slotIdx === attackerSlot && slot.team !== 8 && match.players.has(slot.slotIdx))) return true;
       const attackerRt = match.players.get(attackerSlot);
-      if (!attackerRt) return true;
+      if (!attackerRt || !attackerRt.alive || attackerRt.trapped) return true;
       const mon = match.monsters.get(monUid);
       if (mon && mon.alive) {
         // The reported hit must originate from the attacker's real position:
@@ -1418,11 +1418,11 @@ export function handleGamePacket(
       return true;
     }
 
-    // C->S 131 (`0x00458...`): Client-Reported Soft Block Destruction & Deterministic Item Spawns
-    // Verified in CA.exe.c: `[u8 cnt, cnt × [u8 itemType, u8 colX, u8 rowY]]`
-    // Note: Clients already spawn soft-block items locally via shared `rngSeed`; NEVER emit `S->C 140` here (`140` is push-box)!
+    // C->S 131 (`0x004F1525` / `0x004F17A1`): client-reported soft-block destruction & item-type report
+    // Verified in CA.exe.c: `[u8 cnt, cnt × [u8 itemType, u8 colX, u8 rowY]]`; reviewed builders select types via CRT rand/weight table.
+    // This handler is parse-only; client-side display/determinism is unverified. NEVER emit S->C 140 here (140 is push-box).
     case 131: {
-      // Parse-only: soft-block destruction and item spawns are client-local.
+      // Parse-only: do not apply client-reported block clears or item drops.
       // CA evidence (B18): the item types in this report are chosen at BUILD
       // time by CRT `rand() % 100` + a 100-entry weight table (`sub_585FF0`,
       // called from both builders) — not by a per-cell shared-hash; any
@@ -1677,10 +1677,10 @@ export function handleGamePacket(
       // `CBulaComponent` (`0x004E9C99` `C->S 138 [u8 slotIdx, u8 cnt, cnt × [u8 x, u8 y]]` -> `S->C 178` `0x004F88AD`)
       if (opcode === 138 && bulaMode && r.remaining >= 2) {
         const slotIdx = r.readU8() & 0x0f;
-        // Own-seat only: paint may only be reported for the sender's own
-        // slot (players cannot credit — or grief — another player's paint).
-        const ownSlot138 = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
-        if (ownSlot138 === undefined || slotIdx !== ownSlot138) return true;
+        // Require this sender's active match slot; spectators may still have a room slot.
+        // Match membership and team 8 both distinguish combatants from observers.
+        const ownsActiveSlot138 = room.slots.some((s) => s.sessionId === session.sessionId && s.slotIdx === slotIdx && s.team !== 8 && match.players.has(s.slotIdx));
+        if (!ownsActiveSlot138) return true;
         const cnt = Math.min(64, r.readU8());
         const pts: Array<{ a: number; b: number }> = [];
         for (let i = 0; i < cnt && r.remaining >= 2; i++) {
@@ -1688,8 +1688,8 @@ export function handleGamePacket(
           const b = r.readU8();
           if (a < match.width && b < match.height) {
             match.bulaTerritory.set(`${a},${b}`, slotIdx);
+            pts.push({ a, b });
           }
-          pts.push({ a, b });
         }
         if (pts.length > 0) {
           const p178 = new PacketWriter(178);
@@ -1707,30 +1707,31 @@ export function handleGamePacket(
       // `CBulaComponent` (`0x004FAF56` `C->S 139` -> `S->C 179` `0x004F93D6`)
       if (opcode === 139 && bulaMode && r.remaining >= 4) {
         const slotIdx = r.readU8() & 0x0f;
-        // Own-seat only (same rule as `0x004FB768` above).
-        const ownSlot139 = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
-        if (ownSlot139 === undefined || slotIdx !== ownSlot139) return true;
+        // Require this sender's active match slot; team-8 observer slots do not qualify.
+        const ownsActiveSlot139 = room.slots.some((s) => s.sessionId === session.sessionId && s.slotIdx === slotIdx && s.team !== 8 && match.players.has(s.slotIdx));
+        if (!ownsActiveSlot139) return true;
         const cnt = Math.min(64, r.readU8());
         const captured: Array<{ x: number; y: number }> = [];
         for (let i = 0; i < cnt && r.remaining >= 2; i++) {
           const colX = r.readU8();
           const rowY = r.readU8();
-          if (colX < match.width && rowY < match.height) {
-            match.bulaTerritory.set(`${colX},${rowY}`, slotIdx);
-            captured.push({ x: colX, y: rowY });
-          } else {
-            captured.push({ x: colX, y: rowY });
+          if (!(colX < match.width && rowY < match.height)) {
+            // Do not echo malformed out-of-bounds capture coordinates to peers.
+            continue;
           }
+          match.bulaTerritory.set(`${colX},${rowY}`, slotIdx);
+          captured.push({ x: colX, y: rowY });
         }
         const bonusDrops: Array<{ itemType: number; rowY: number; colX: number }> = [];
         if (r.remaining >= 1) {
           const dropCnt = Math.min(16, r.readU8());
           for (let j = 0; j < dropCnt && r.remaining >= 3; j++) {
-            bonusDrops.push({
-              itemType: r.readU8(),
-              rowY: r.readU8(),
-              colX: r.readU8(),
-            });
+            const itemType = r.readU8();
+            const rowY = r.readU8();
+            const colX = r.readU8();
+            if (colX < match.width && rowY < match.height) {
+              bonusDrops.push({ itemType, rowY, colX });
+            }
           }
         }
         if (captured.length > 0) {
@@ -1753,8 +1754,8 @@ export function handleGamePacket(
         return true;
       }
 
-      // `CBulaComponent` (`0x004FB764` `C->S 140 [u8(0)]`): Bula Territory Full / Final Tally Settlement
-      if (opcode === 140 && bulaMode) {
+      // `CBulaComponent` (`0x004FB764` `C->S 140 [u8(0)]`): Bula final tally; active match participants only.
+      if (opcode === 140 && bulaMode && room.slots.some((s) => s.sessionId === session.sessionId && s.team !== 8 && match.players.has(s.slotIdx))) {
         if (r.remaining >= 1) r.readU8();
         const scoreByTeam = new Map<number, number>();
         for (const ownerSlot of match.bulaTerritory.values()) {
@@ -1782,15 +1783,14 @@ export function handleGamePacket(
       if (opcode === 138 || opcode === 139 || opcode === 140) return true;
 
       // `C->S 136` (short form) / `C->S 137`: simplified monster hit report.
-      // Same authority bar as `C->S 115/116`: the sender must be seated in
-      // this match, the reported monster must exist (no first-alive fallback,
-      // no default id), and the sender's real position must be on the same or
-      // an adjacent 40px tile — otherwise any seated player could farm kills
-      // and force the final-stage settle from across the map.
-      const mySlot = room.slots.find((s) => s.sessionId === session.sessionId)?.slotIdx;
+      // Same authority bar as `C->S 115/116`: an active non-observer sender
+      // must be alive/untrapped, the monster must exist (no fallback/default),
+      // and the sender's real position must be on the same or an adjacent
+      // 40px tile — otherwise players could farm kills from across the map.
+      const mySlot = room.slots.find((s) => s.sessionId === session.sessionId && s.team !== 8 && match.players.has(s.slotIdx))?.slotIdx;
       if (mySlot === undefined) return true;
       const atkRt = match.players.get(mySlot);
-      if (!atkRt) return true;
+      if (!atkRt || !atkRt.alive || atkRt.trapped) return true;
       const monsterUid = r.remaining >= 2 ? r.readU16() : r.remaining >= 1 ? r.readU8() : undefined;
       if (monsterUid === undefined) return true;
       const mon = match.monsters.get(monsterUid);

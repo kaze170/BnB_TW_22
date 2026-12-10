@@ -171,8 +171,8 @@ test("ladder queue and cancellation require an occupied host slot owned by the s
 describe("C->S 117 stage-dependent routing and monster damage validation", () => {
   function fixture() {
     const router = new PacketRouter();
-    const monster = { monsterUid: 7, alive: true };
-    const player = { slotIdx: 0 };
+    const monster = { monsterUid: 7, alive: true, hp: 5, tileX: 0, tileY: 0 };
+    const player = { slotIdx: 0, team: 0, alive: true, trapped: false, pixelX: 20, pixelY: 20, kills: 0 };
     const room = {
       slots: [{ sessionId: 1, slotIdx: 0 }],
       match: {
@@ -268,8 +268,8 @@ describe("C->S 117 stage-dependent routing and monster damage validation", () =>
   test("115 and 116 accept only exact slots owned by the sender, including 2P", () => {
     const f = fixture();
     f.session.stageId = StageId.Game;
-    const otherPlayer = { slotIdx: 2 };
-    const secondLocal = { slotIdx: 3 };
+    const otherPlayer = { slotIdx: 2, team: 1, alive: true, trapped: false, pixelX: 20, pixelY: 20, kills: 0 };
+    const secondLocal = { slotIdx: 3, team: 2, alive: true, trapped: false, pixelX: 20, pixelY: 20, kills: 0 };
     f.room.slots.push({ sessionId: 2, slotIdx: 2 }, { sessionId: 1, slotIdx: 3 }, { sessionId: 1, slotIdx: 4 });
     f.room.match.players.set(2, otherPlayer);
     f.room.match.players.set(3, secondLocal);
@@ -292,6 +292,26 @@ describe("C->S 117 stage-dependent routing and monster damage validation", () =>
       f.router.dispatch(f.session, opcode, hit(0), f.world);
       expect(f.applyMonsterDamage).not.toHaveBeenCalled();
       f.room.slots.push({ sessionId: 1, slotIdx: 0 }, { sessionId: 1, slotIdx: 3 }, { sessionId: 1, slotIdx: 4 });
+    }
+    expect([...f.router.failedOpcodes]).toEqual([]);
+  });
+
+  test("short 136/137 hit interpretations reject dead or trapped attackers", () => {
+    const f = fixture();
+    f.session.stageId = StageId.Game;
+    for (const opcode of [136, 137]) {
+      const sendShortHit = () => f.router.dispatch(f.session, opcode, payload(p => p.writeU16(7)), f.world);
+      f.player.alive = false;
+      sendShortHit();
+      expect(f.monster.hp).toBe(5);
+      f.player.alive = true;
+      f.player.trapped = true;
+      sendShortHit();
+      expect(f.monster.hp).toBe(5);
+      f.player.trapped = false;
+      sendShortHit();
+      expect(f.monster.hp).toBe(4);
+      f.monster.hp = 5;
     }
     expect([...f.router.failedOpcodes]).toEqual([]);
   });

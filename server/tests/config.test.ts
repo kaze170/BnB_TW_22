@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { createDefaultConfig, SERVER_DEFAULTS, validatePort, validatePublicIpv4 } from "../src/config.ts";
+import { createDefaultConfig, isLoopbackAddress, localConnectHostForBind, SERVER_DEFAULTS, validatePort, validatePublicIpv4 } from "../src/config.ts";
 import { buildDefaultMultisvrSsdBytes, parseMultisvrSsdBytes } from "../src/crypto/multisvr-builder.ts";
 
 describe("server configuration", () => {
@@ -13,10 +13,33 @@ describe("server configuration", () => {
     expect(a.publicIp).toBe(SERVER_DEFAULTS.publicIp);
     expect(a.udpDatagramMode).toBe("compat");
     expect(a.strictChannelHandoff).toBe(false);
+    expect(a.traceTcpPackets).toBe(false);
     expect([a.gatewayTcpPort, a.gatewayUdpPort, a.channelTcpPort, a.channelUdpPort, a.guildTcpPort, a.adminHttpPort])
       .toEqual([3838, 3839, 3840, 3841, 3850, -1]);
     a.channels[0]!.name = "changed";
     expect(b.channels[0]!.name).not.toBe("changed");
+  });
+
+  test("loopback deployment hints cover common IPv4, IPv6, and localhost forms", () => {
+    for (const address of [
+      "127.0.0.1", "127.255.0.1", "localhost", "LOCALHOST.", "game.localhost",
+      "::1", "0:0:0:0:0:0:0:1", "[::1]", "::1%lo0",
+      "::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:ffff:7f00:1",
+    ]) {
+      expect(isLoopbackAddress(address)).toBe(true);
+    }
+    for (const address of ["0.0.0.0", "192.168.1.4", "example.com", "::2", "::ffff:0808:0808"]) {
+      expect(isLoopbackAddress(address)).toBe(false);
+    }
+  });
+
+  test("local simulator connections respect the server bind interface", () => {
+    expect(localConnectHostForBind("0.0.0.0")).toBe("127.0.0.1");
+    expect(localConnectHostForBind("::")).toBe("::1");
+    expect(localConnectHostForBind("0:0:0:0:0:0:0:0")).toBe("::1");
+    expect(localConnectHostForBind("192.0.2.4")).toBe("192.0.2.4");
+    expect(localConnectHostForBind("2001:db8::4")).toBe("2001:db8::4");
+    expect(localConnectHostForBind("localhost")).toBe("localhost");
   });
 
   test("overrides take priority, UDP derives from TCP unless specified, zero means ephemeral", () => {
@@ -47,6 +70,9 @@ describe("server configuration", () => {
     expect(createDefaultConfig({ adminHttpPort: -1 }, { BNB_ADMIN_PORT: "8080" }).adminHttpPort).toBe(-1);
     expect(createDefaultConfig({}, { BNB_GATEWAY_PORT: "5000" }).gatewayUdpPort).toBe(5001);
     expect(createDefaultConfig({}, { BNB_GATEWAY_PORT: "65535", BNB_GATEWAY_UDP_PORT: "0" }).gatewayUdpPort).toBe(0);
+    expect(createDefaultConfig({}, { BNB_TRACE_TCP: "1" }).traceTcpPackets).toBe(true);
+    expect(createDefaultConfig({}, { BNB_TRACE_TCP: "0" }).traceTcpPackets).toBe(false);
+    expect(createDefaultConfig({ traceTcpPackets: true }, { BNB_TRACE_TCP: "invalid" }).traceTcpPackets).toBe(true);
   });
 
   test("UDP datagram mode reads environment, validates, and respects overrides", () => {
@@ -71,6 +97,7 @@ describe("server configuration", () => {
     expect(() => createDefaultConfig({}, { BNB_ADMIN_PORT: "-2" })).toThrow();
     expect(() => createDefaultConfig({}, { BNB_AUTO_REGISTER: "maybe" })).toThrow();
     expect(() => createDefaultConfig({}, { BNB_STRICT_CHANNEL_HANDOFF: "maybe" })).toThrow();
+    expect(() => createDefaultConfig({}, { BNB_TRACE_TCP: "maybe" })).toThrow();
     expect(() => createDefaultConfig({}, { BNB_BIND_HOST: " " })).toThrow();
   });
 

@@ -18,11 +18,10 @@ async function barrier(client: SimulatedBnbClient, tag: number): Promise<void> {
 }
 
 // C->S 115/116 is a client-reported monster hit with a simplified reading
-// (monster id + attacker seat). The seat must belong to the sending session,
-// and now the attacker's real position must be on the same or an adjacent
-// 40px-grid tile as the monster — otherwise any seated player could farm
-// kill lucci and force stage clear from across the map with their own seat.
-test("C->S 115 monster hits require an adjacent attacker position and own seat", async () => {
+// (monster id + attacker seat). The slot must be an active seat owned by the
+// sender, with a living, untrapped runtime at the same or an adjacent 40px
+// tile; the spatial gate does not prove that the client-reported hit occurred.
+test("C->S 115 monster hits require an active living seat and adjacent position", async () => {
   const server = fixture();
   const gw = new SimulatedBnbClient();
   const ch = new SimulatedBnbClient();
@@ -102,14 +101,24 @@ test("C->S 115 monster hits require an adjacent attacker position and own seat",
     await barrier(ch, 0x1153);
     expect(mon.hp).toBe(4);
 
+    // A dead or trapped slot cannot keep dealing damage from its last position.
+    rt.alive = false;
+    send115(mySlot);
+    await barrier(ch, 0x1154);
+    expect(mon.hp).toBe(4);
+    rt.alive = true;
+    rt.trapped = true;
+    send115(mySlot);
+    await barrier(ch, 0x1155);
+    expect(mon.hp).toBe(4);
+    rt.trapped = false;
+
     // C->S 153 full payload is a parse-only stage-clear ACK: it must not
     // settle the running match or emit the S->C 148 result.
     ch.send(newC2SPacket(153).writeU8(mySlot).writeU8(2).writeU8(1));
     await barrier(ch, 0x1530);
     expect(match.finished).toBe(false);
-    await expect(ch.waitForOpcode(148, 100)).rejects.toThrow(
-      "Timed out waiting for S->C 148",
-    );
+    expect(ch.hasOpcode(148)).toBe(false);
 
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally {
@@ -157,19 +166,23 @@ test("C->S 111 load handshake sends S->C 135 once per session", async () => {
     ch.send(newC2SPacket(93));
     await ch.waitForOpcode(113);
 
-    // First empty C->S 111 (the real client's load handshake) delivers
-    // S->C 135 game init exactly once — durations / UDP relay live only here.
+    // The reviewed CA decomp identifies empty C->S 111 as the load-handshake
+    // candidate. This simulator checks server behavior, not the live client's sequence.
     ch.clearOpcode(135);
+    ch.clearOpcode(136);
     ch.send(newC2SPacket(111));
     await ch.waitForOpcode(135);
+    expect((await ch.waitForOpcode(136)).readU8()).toBe(0);
 
-    // A repeated handshake is only a heartbeat: no second game init, but the
-    // S->C 125 alive broadcast still flows.
+    // A repeated handshake is only a heartbeat in this server model: no
+    // second 135/136, but the S->C 125 alive broadcast still flows.
     ch.clearOpcode(135);
+    ch.clearOpcode(136);
     ch.clearOpcode(125);
     ch.send(newC2SPacket(111));
-    await expect(ch.waitForOpcode(135, 250)).rejects.toThrow("Timed out");
-    await ch.waitForOpcode(125);
+    await ch.waitForOpcode(125); // emitted after the repeated-handshake handler completes
+    expect(ch.hasOpcode(135)).toBe(false);
+    expect(ch.hasOpcode(136)).toBe(false);
 
     const room = server.world.roomsByChannel.get(1)!.get(dispIdx + 1)!;
     expect(room.match!.initSentSessions!.size).toBe(1);

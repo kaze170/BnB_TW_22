@@ -135,7 +135,7 @@ describe("traceable opcode catalog", () => {
       { file: "AUDIT_INVENTORY.md", fragment: "`:21`", target: "server/README.md", line: 21, keyword: "opcode4 註冊已有 login-role 閘" },
       { file: "AUDIT_INVENTORY.md", fragment: "`:418`", target: "server/tools/generate-opcode-catalog.py", line: 418, keyword: "五建構點同構" },
       { file: "AUDIT_INVENTORY.md", fragment: "`:483`", target: "server/tools/generate-opcode-catalog.py", line: 483, keyword: "ctor3 空形" },
-      { file: "AUDIT_INVENTORY.md", fragment: "`:3704`", target: "server/tests/server-e2e.test.ts", line: 3704, keyword: "Step C" },
+      { file: "AUDIT_INVENTORY.md", fragment: "`:3709`", target: "server/tests/server-e2e.test.ts", line: 3709, keyword: "Step C" },
     ];
     const cache = new Map<string, string[]>();
     const linesOf = (file: string) => {
@@ -301,6 +301,18 @@ describe("traceable opcode catalog", () => {
       }
     }
   });
+
+  test("C->S 131 and Bula 138-142 catalog shapes track the corrected spec", () => {
+    const expected = [
+      "0x004F1525 / 0x004F17A1:[u8 cnt, cnt×[u8 itemTypeId, u8 colX, u8 rowY]]",
+      "0x004E9C99:[u8 slotIdx, u8 cnt, cnt×[u8 x, u8 y]]",
+      "0x004FAF56:[u8 slotIdx, u8 cnt, cnt×[u8 x, u8 y], u8 bonusDropCnt, bonusDropCnt×[u8 itemType, u8 rowY, u8 colX]]",
+      "0x004FB764:[u8(0)]",
+      "0x0058585E:[u8 itemType, u8 rowY, u8 colX]（魂／蛋掉落回報）；另有拾取形 [u8 slotIdx, u8 cellIdx, u8 itemTypeId]",
+      "0x004E8A8A:[u8 slotIdx, u8 mountItemTypeId, u8 dstRowY, u8 dstColX]",
+    ];
+    expect([131, 138, 139, 140, 141, 142].map(op => catalog.c2s.find(e => e.opcode === op)!.specSenderAndShape)).toEqual(expected);
+  });
 });
 
 describe("audit inventory citation guard", () => {
@@ -376,7 +388,10 @@ describe("audit inventory citation guard", () => {
     expect(inventoryLine("spec", 2473)).toContain("S->C 155");
     expect(inventoryLine("README", 24)).toContain("scrypt");
     expect(inventoryLine("README", 74)).toContain("rngSeed");
-    expect(inventoryLine("auth-handler", 1057)).toContain("C17");
+    expect(inventoryLine("README", 74)).toContain("未證");
+    expect(inventoryLine("spec", 932)).toContain("不支持");
+    expect(inventoryLine("auth-handler", 1040)).toContain('session.role !== "login"');
+    expect(inventoryLine("auth-handler", 1059)).toContain("if (!password)");
     expect(inventoryLine("database", 590)).toContain("!password");
     expect(inventoryLine("game-handler", 134)).toContain("shieldUntilMs");
   });

@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { BnbTwV22Server } from "../src/server.ts";
+import { newC2SPacket, SimulatedBnbClient } from "../src/net/client-simulator.ts";
 import { createDefaultConfig } from "../src/config.ts";
 import { encodeMtUdpFrame, MtUdpRelayServer } from "../src/net/udp-server.ts";
 import { PlayerSession } from "../src/models/world-state.ts";
@@ -309,6 +310,51 @@ describe("server lifecycle and cleanup", () => {
       }
     } finally {
       server.stop();
+    }
+  });
+
+  test("opt-in TCP trace records metadata and never emits packet payloads", async () => {
+    const server = serverWithPorts({ traceTcpPackets: true });
+    const client = new SimulatedBnbClient();
+    const logs: string[] = [];
+    const info = spyOn(console, "info").mockImplementation((...args) => {
+      logs.push(args.map(String).join(" "));
+    });
+    try {
+      await server.start();
+      await client.connect("127.0.0.1", server.config.gatewayTcpPort);
+
+      const select = newC2SPacket(10);
+      select.writeU32(0);
+      client.send(select);
+      await client.waitForOpcode(7);
+
+      const marker = "TRACE_PAYLOAD_MUST_NOT_BE_LOGGED";
+      const unknown = newC2SPacket(32767);
+      unknown.writeStr(marker);
+      client.send(unknown);
+      const packetDeadline = Date.now() + 1000;
+      while (!logs.some((line) => line.includes("[TCP TRACE] C->S") && line.includes("opcode=32767")) && Date.now() < packetDeadline) {
+        await Bun.sleep(5);
+      }
+
+      expect(logs.some((line) => line.includes("[TCP TRACE] OPEN role=login"))).toBe(true);
+      expect(logs.some((line) => line.includes("[TCP TRACE] S->C role=login") && line.includes("opcode=0"))).toBe(true);
+      expect(logs.some((line) => line.includes("[TCP TRACE] C->S role=login") && line.includes("opcode=10"))).toBe(true);
+      expect(logs.some((line) => line.includes("[TCP TRACE] S->C role=login") && line.includes("opcode=7"))).toBe(true);
+      expect(logs.some((line) => line.includes("[TCP TRACE] C->S role=login") && line.includes("opcode=32767") && line.includes("len="))).toBe(true);
+      expect(logs.join("\n")).not.toContain(marker);
+
+      client.close();
+      const closeDeadline = Date.now() + 1000;
+      while (!logs.some((line) => line.includes("[TCP TRACE] CLOSE role=login")) && Date.now() < closeDeadline) {
+        await Bun.sleep(5);
+      }
+      expect(logs.some((line) => line.includes("[TCP TRACE] CLOSE role=login") && line.includes("packetsIn="))).toBe(true);
+    } finally {
+      client.close();
+      server.stop();
+      info.mockRestore();
     }
   });
 

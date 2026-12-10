@@ -62,7 +62,7 @@
 | C2S_047 | 兩個 str；建構參數由區域變數 n47 指定。 | 按兩個字串處理，並僅以字面值 invalid 判定失敗；不是完整身分驗證。 | CA.exe.c:151482-151604 (0x00493A3F) |
 | C2S_072 | u8/u8/str；相同函式隨後以該名稱發送 C→S 16。具體子操作意義須依呼叫參數驗證。 | 讀取兩個 u8 和 str，依首欄增刪好友並回傳清單；子操作語意尚待完整比對。 | CA.exe.c:165678-165794 (0x004A3E36) |
 | C2S_100 | 00558142 發送 u8 n3；n3=3 時再呼叫 sub_55CF70 寫報價資料。00558278 依交易對話框回傳值送 5 或 2。控制面（sub_558F41）：3552=Ex_BtEnter（金額輸入）、3553=Ex_BtExchange（交換鈕，狀態4 顯示→對話框）、3554=Ex_BtConfirm（狀態2=報價確認送3、狀態3/4 換 Ex_BtCancel 膚送2）、3555=Ex_BagRock（鎖定）。 | 第四十六輪定案：0/1=重設族（清報價+提交位+確認、S->C 126 狀態回推）、3=提交報價、2=取消（S->C 127 case6 ExCanceled）、5=最終確認（雙方確認原子成交＋S->C 127 case10 成功負載）、255=錯誤；全部狀態遷移經 S->C 126 首位元組（2=編輯/3=單報價/4=雙報價）。 | CA.exe.c:323741-323760 (0x00558142), CA.exe.c:323801-323824 (0x00558278), CA.exe.c:324420-324611 (0x00558F41), CA.exe.c:324108-324419 (0x00558918), CA.exe.c:326189-326302 (0x0055B374) |
-| C2S_108 | sub_4E8DC1 經 sub_57B69C 初始化 108，再用虛擬方法 +32/+36 依序寫 tag、16 位欄位、4 個 byte 欄位、16 位欄位；寬度依現有寫入器與參數型別推定，vtable 仍須獨立核對。sub_4EE238 將水球移動參數排入此快取。 | 至少 9 bytes 作移動水球並送 S→C 139；不足 9 bytes 作載入就緒——全 decomp 唯一 108 發送者 sub_4E8DC1 固定 9 bytes（快取閘、寫滿7欄），無任何短形／空負載發送者，該路徑為伺服器防禦性死碼；真機載入就緒真徑＝C→S 111 []（0x004EBAA0 載入握手）。 | CA.exe.c:225599-225624 (0x004E8DC1), CA.exe.c:225335-225354 (0x004E8968), CA.exe.c:230439-230486 (0x004EE238), CA.exe.c:225992-226074 (0x004E9399), CA.exe.c:561765-561779 (0x00695DF0) |
+| C2S_108 | sub_4E8DC1 經 sub_57B69C 初始化 108，再用虛擬方法 +32/+36 依序寫 tag、16 位欄位、4 個 byte 欄位、16 位欄位；寬度依現有寫入器與參數型別推定，vtable 仍須獨立核對。sub_4EE238 將水球移動參數排入此快取。 | 至少 9 bytes 作移動水球並送 S→C 139；不足 9 bytes 在伺服器中走防禦分支。已檢視 CA decomp 僅找到 sub_4E8DC1 固定 9 bytes 發送路徑（快取閘、寫滿7欄），未找到短形／空負載發送者；這是靜態盤點，不是封包觀測。已檢視 CA decomp 將 C→S 111 []（0x004EBAA0）指向載入握手，但此為靜態推論；伺服器模擬按每 session 首包處理，真實客戶端時序待 A14。 | CA.exe.c:225599-225624 (0x004E8DC1), CA.exe.c:225335-225354 (0x004E8968), CA.exe.c:230439-230486 (0x004EE238), CA.exe.c:225992-226074 (0x004E9399), CA.exe.c:561765-561779 (0x00695DF0) |
 | C2S_109 | 五建構點同構 [u16 bombUid, u8 x, u8 y, u16 tail]（6B；sub_695650=writeU16、sub_695630=writeU8，以 C→S 114/116 已定案反推）；tail＝計時量已定：0=即時引爆、非零=延遲 ms（字面 300 或 2*(100-clock)／1200*i/1000-2*clock，共用 dword_929D6C+72 時基）。 | 尾值零／非零分支引爆／落位，缺少完整 u16 時預設零；轉播 S→C 139 時改為固定 mode0通用落地（原把 tail 低位塞 mode＝300→0xC→誤觸滑行 dir8；客戶端 sub_4EC6AE 高半=mode：0..3 落地樣式、>3 滑行 dir=mode-4，低半=slot）。 | CA.exe.c:84764-84870 (0x00443339), CA.exe.c:230439-230486 (0x004EE238), CA.exe.c:89108-89171 (0x0044846F), CA.exe.c:91111-91209 (0x0044B172), CA.exe.c:232562-232923 (0x004F0C84) |
 | C2S_114 | 0050F105 對 150 分支呼叫 0050EA21；後者送 u16 p1、u16 p2、u16 count，逐筆寫 2 個 u8＝空格座標對 [colX, rowY]（sub_4E10A1 資格、上限195＝13×15、洗牌）；p1/p2＝事件目標中心像素 (x, y)（sub_50E3F0 n4==4 快取、prop3→sub_45B3E1＝(45B215,45B24D)、÷40即格；條件 v11[1]∈{3,8}＋prop12 連結非空，否則 ctor 初值 (1,1)）。 | 至少 6 bytes 時讀 3 個 u16，逐筆已按 2 個 u8 解析（原按 2 個 u32 與客戶端不一致的分歧已修）；短於 6 bytes 的負載忽略、不再觸發結算；其餘分支審核完成：全 decomp C→S114 唯一建構＝0x0050EA21、無其餘發送分支（第三十四輪）。 | CA.exe.c:259245-259279 (0x0050F105), CA.exe.c:258955-258996 (0x0050EA21) |
 | C2S_115 | 005193BA（CGONpcAttackMon：閘 vtable+220、this+119 timeGetTime 冷卻）、0051C412（script event9：sub_51C592/sub_51A290 case9 → vtable+276 攻擊方法族）各寫 u16 物件 uid（vtable+160 getter——證據：類內兩處與 sub_579EE3(dword_96ED48, uid, 1) 同用、另有 !=0 檢查）與 u16 攻擊參數（腳本事件9 參數/呼叫者 n32）；送出後轉攻擊態（+27/+15；態27..30 見 sub_518CA5）。第二欄＝腳本事件9參數直傳（CA面零本地消費、席位無客戶端側證據可產）。 | 在 Game 階段以簡化方式按怪物 ID 與席位處理，要求席位屬於傳送 session 且存在於 match，並要求攻擊者實際位置與怪物同格或相鄰（40px 網格），跨圖偽造命中被拒；席位解讀為保守 fail-closed 簡化（第二欄實為攻擊參數鏈、是否席位未證），事件語意及客戶端相容性未完全證實。 | CA.exe.c:269070-269098 (0x005193BA), CA.exe.c:271977-271999 (0x0051C412) |
@@ -306,7 +306,7 @@
 | C2S_108 | 水球移動事件（選定客戶端快取路徑）／伺服器載入就緒分支 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/game-handler.ts:190 | 舊規格將 4E8DC1 誤記為空的載入就緒；該函式實際寫入多個欄位。伺服器以長度分流短封包載入就緒與水球移動。 |
 | C2S_109 | 水球位置／狀態回報 [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/game-handler.ts:301 | tail 已定＝計時量（0=即時引爆、非零=延遲 ms）；伺服器零／非零分支，轉播 S→C 139 固定 mode0 落地（原 tail 低位塞 mode 已修——300→0xC 誤觸滑行 dir8）。 |
 | C2S_110 | 離開對戰返回備戰室請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:482 | 規格表：離開對戰；game-handler 依內容另處理推方塊。 |
-| C2S_111 | 對戰開始計時器同步確認 (GameStartAck) [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:530 | 規格表：開始確認；game-handler 依內容另處理場地道具；空形（<3B）＝真機載入握手——每 session 首個發 S→C 135+136（initSentSessions 一次性），心跳維持 S→C 125。 |
+| C2S_111 | 對戰開始計時器同步確認 (GameStartAck) [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:530 | 規格表：開始確認；game-handler 依內容另處理場地道具。已檢視 CA decomp 將空形（<3B）指向載入握手；伺服器模擬於每 session 首個空形送 S→C 135+136（initSentSessions 一次性），後續維持 S→C 125 心跳。這是靜態推論＋伺服器模擬，不是現場封包觀測；真實客戶端時序待 A14。 |
 | C2S_112 | 對戰每秒幀同步心跳 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:531 | 規格表：心跳；game-handler 依內容另處理地圖磚塊事件。 |
 | C2S_113 | **對戰核心玩家動作多工封包（子動作碼和方向性差異詳見來源索引；不可假定與 S->C 144 鏡像對稱）** [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:590 | 不要假定與 S→C 144 完全對稱：例如子碼 5 的伺服器輸出與客戶端接收格式不同。 |
 | C2S_114 | 闖關元件物件清單回報（已檢視呼叫點） [client-decompiled-partial] | 清單, §6.1 | server/src/handlers/game-handler.ts:1919 | 已定案：清單每筆＝[u8 colX, u8 rowY] 空格座標對（sub_4E10A1 資格：無阻擋/無格實體/格容器空；sub_4E1AE4 雙層掃描、步長 15*row+col 與 630*row+42*col 證外層col/內層row；上限195＝13×15 全格；sub_4E13BB 洗牌）；伺服器原按 u32×2 讀（讀不到真對或四對黏一）已改為 u8 對。p1/p2＝word186/188(+372/+376)＝事件目標物件中心像素(x,y)（sub_50E3F0 n4==4 快取、prop3→sub_45B3E1、÷40即格；v11[1]∈{3,8}＋prop12 連結非空才寫入，否則初值(1,1)）。短於6 bytes忽略、不觸發結算；其餘分支審核完成：全 decomp C→S114 唯一建構＝0x0050EA21（本清單路徑）、無其餘發送分支。 |
@@ -326,18 +326,18 @@
 | C2S_128 | 推動可移動方塊 (MovableBox) [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1345 | — |
 | C2S_129 | 寶藏/搶包模式 (CBulaComponent) 拾取寶物 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1843 | — |
 | C2S_130 | 寶藏/搶包模式交付得分 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1854 | — |
-| C2S_131 | 水柱炸毀軟磚與生成掉落物清單上報（詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1424 | — |
+| C2S_131 | 水柱破磚／物型回報；伺服器純解析、不依回報清磚或建 drop（詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1424 | — |
 | C2S_132 | 場內批次拋出道具（玩家死亡爆裝 / 寶箱噴發，詳見 6.2） [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1445 | — |
 | C2S_133 | 場內金幣 (Lucci) 拾取結算上報 (0x50CC40) [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1580 | — |
 | C2S_134 | 觀戰者結算同步確認 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1482 | — |
 | C2S_135 | 對戰防作弊記憶體能力值摘要上報 (0x4EA8FA) [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:576 | — |
 | C2S_136 | CNetSyncMan 22B 同步遙測上報：伺服器 ≥20B 純解析不扣血，短形落入怪物傷害解讀（同 115/116 閘）——舊表「抓兔子狀態雜湊」標籤與伺服器行為不符 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1664 | CA.exe.c 0x00578D66 為 CNetSyncMan 22B 同步遙測：≥20B 負載伺服器純解析、絕不扣血；短形（如 u16 uid）落入與 115/116 相同的怪物傷害解讀（本人席位＋40px 鄰格閘）。舊規格表「抓兔子狀態雜湊」標籤與已檢視伺服器行為不符。 |
 | C2S_137 | 伺服器解讀為怪物攻擊短形（同 115/116 閘）——舊表「特殊模式分數/獎勵事件」標籤不符；已定案＝物件摧毀通知 [u16 objId, u32 nParam]（sub_579EE3、log「Destroyed object called destroy again」、nParam 全呼叫點=1）——我方保守解讀維持、行為改動歸 A14 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1665 | 已定案（客戶端唯一建構 sub_579EE3、CA 第351874行）：＝物件摧毀通知 [u16 objId, u32 nParam]——寫面先寫 *(obj+88)=1 摧毀旗標、log 字面「Destroyed object called destroy again, objId = %d, nParam = %d」、全已檢視呼叫點 nParam=1；我方現行解讀＝怪物攻擊短形（同 115/116 閘：本人席位＋鄰格）保守維持——語意核定完成、行為改動歸 A14 實機評估。 |
-| C2S_138 | 批次地圖方塊狀態同步 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1666 | — |
-| C2S_139 | 怪物模式關卡波次完整狀態同步 (0x4FAF56) [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1667 | — |
-| C2S_140 | 怪物掉落寶箱開啟請求 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1668 | — |
-| C2S_141 | 角色特殊動作同步 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1518 | — |
-| C2S_142 | 請求強制全場狀態重同步 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1550 | — |
+| C2S_138 | Bula 塗地／領地格回報；伺服器要求本人活躍席並回 S->C 178，座位閘不驗證格位的實際來源 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1666 | — |
+| C2S_139 | Bula 圈地／獎勵回報；伺服器要求本人活躍席並回 S->C 179 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1667 | — |
+| C2S_140 | Bula 全滿／最終 tally 結算請求；伺服器按目前領地 tally 計分，限活躍參賽 session [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1668 | — |
+| C2S_141 | 怪物魂／蛋掉落回報或場內道具拾取（兩種負載分支不可混為一種 schema） [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1518 | — |
+| C2S_142 | 坐騎解除／刺蝟彈出坐騎道具至地面（伺服器廣播 S->C 181） [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1550 | — |
 | C2S_143 | 寵物 (Pet) 技能觸發上報 (0x587967) [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1865 | — |
 | C2S_144 | 生存模式 (CSurvivalComponent) / 闖關模式 (CStageClearComponent) 立即重生請求 ("SomeoneResurecction" -> 回應 S->C 156 + 157 + 159) [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1620 | — |
 | C2S_145 | 生存模式縮圈/淘汰確認 [spec-6.1] | 清單, §6.1 | server/src/handlers/game-handler.ts:1657 | — |
@@ -564,7 +564,7 @@
 | S2C_176 | P2P 備援狀態 [server-manual] | 清單, §7.1 | CNetSyncMan:INLINE@0x57B430 | server/src/handlers/game-handler.ts:1988 | — |
 | S2C_177 | P2P 延遲 [server-manual] | 清單, §7.1 | CNetSyncMan:INLINE@0x57B430 | server/src/handlers/game-handler.ts:1978 | — |
 | S2C_178 | Bula 領地更新 [server-manual] | 清單, §7.1 | CBulaComponent:0x4F88AD | server/src/handlers/game-handler.ts:1695, server/src/handlers/room-handler.ts:375 | — |
-| S2C_179 | Bula 模式事件 [server-manual] | 清單, §7.1 | CBulaComponent:0x4F93D6 | server/src/handlers/game-handler.ts:1737, server/src/models/world-state.ts:1072 | — |
+| S2C_179 | Bula 模式事件 [server-manual] | 清單, §7.1 | CBulaComponent:0x4F93D6 | server/src/handlers/game-handler.ts:1738, server/src/models/world-state.ts:1072 | — |
 | S2C_180 | 地圖物件事件 [server-manual] | 清單, §7.1 | CGameStage | server/src/handlers/game-handler.ts:467 | — |
 | S2C_181 | 場地道具／坐騎事件 [server-manual] | 清單, §7.1 | CPracticeComponent:0x50602D, CGameStage | server/src/handlers/game-handler.ts:459, server/src/handlers/game-handler.ts:1534, server/src/handlers/game-handler.ts:1569 | — |
 | S2C_182 | 遊戲心跳探測 [server-manual] | 清單, §7.1 | CGameStage | server/src/admin/room-control.ts:55 | — |

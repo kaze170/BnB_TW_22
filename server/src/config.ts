@@ -40,6 +40,8 @@ export interface ServerConfig {
   strictPeCrc: boolean;
   /** Experimental: require a one-time full-form token batch for initial C->S 6 only. */
   strictChannelHandoff: boolean;
+  /** Opt-in TCP connection/opcode/length tracing; never logs packet payloads. */
+  traceTcpPackets: boolean;
   /** Configured Taiwan channels */
   channels: ChannelDefinition[];
 }
@@ -95,9 +97,40 @@ export const SERVER_DEFAULTS = Object.freeze({
   adminHttpPort: -1,
 });
 
+/** Detect common loopback literals/hostnames for deployment warnings; does not resolve DNS. */
+export function isLoopbackAddress(address: string): boolean {
+  let host = address.trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
+  const zoneIndex = host.indexOf("%");
+  if (zoneIndex >= 0) host = host.slice(0, zoneIndex);
+  if (host.endsWith(".")) host = host.slice(0, -1);
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (isIP(host) === 4) return host.startsWith("127.");
+  if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+
+  const mappedSuffix = host.startsWith("::ffff:")
+    ? host.slice("::ffff:".length)
+    : host.startsWith("0:0:0:0:0:ffff:")
+      ? host.slice("0:0:0:0:0:ffff:".length)
+      : null;
+  if (mappedSuffix === null) return false;
+  if (isIP(mappedSuffix) === 4) return mappedSuffix.startsWith("127.");
+  const words = mappedSuffix.split(":");
+  return words.length === 2 && /^[0-9a-f]{1,4}$/.test(words[0]!) &&
+    /^[0-9a-f]{1,4}$/.test(words[1]!) && (Number.parseInt(words[0]!, 16) & 0xff00) === 0x7f00;
+}
+
 export function validatePublicIpv4(ip: string): string {
   if (isIP(ip) !== 4) throw new Error(`Expected an IPv4 address, got: ${ip}`);
   return ip;
+}
+
+/** Choose a local destination that reaches a listener bound to `bindHost`. */
+export function localConnectHostForBind(bindHost: string): string {
+  const normalized = bindHost.trim().toLowerCase();
+  if (normalized === "0.0.0.0") return "127.0.0.1";
+  if (normalized === "::" || normalized === "[::]" || normalized === "0:0:0:0:0:0:0:0") return "::1";
+  return bindHost;
 }
 
 /** Port 0 requests an ephemeral listener. Only the HTTP listener accepts -1 (disabled). */
@@ -160,6 +193,7 @@ export function createDefaultConfig(
     autoRegister: overrides.autoRegister ?? envBoolean(env.BNB_AUTO_REGISTER, "BNB_AUTO_REGISTER", true),
     strictPeCrc: overrides.strictPeCrc ?? envBoolean(env.BNB_STRICT_PE_CRC, "BNB_STRICT_PE_CRC", false),
     strictChannelHandoff: overrides.strictChannelHandoff ?? envBoolean(env.BNB_STRICT_CHANNEL_HANDOFF, "BNB_STRICT_CHANNEL_HANDOFF", false),
+    traceTcpPackets: overrides.traceTcpPackets ?? envBoolean(env.BNB_TRACE_TCP, "BNB_TRACE_TCP", false),
     channels: overrides.channels ?? DEFAULT_TW_CHANNELS.map((c) => ({ ...c })),
   };
 }

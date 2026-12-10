@@ -10,6 +10,7 @@ import {
 } from "../src/models/world-state.ts";
 import { newC2SPacket, SimulatedBnbClient } from "../src/net/client-simulator.ts";
 import { BnbTwV22Server } from "../src/server.ts";
+import { expectNoOpcodeBeforePeerClose } from "./test-helpers.ts";
 
 function testServer() {
   return new BnbTwV22Server({
@@ -103,7 +104,7 @@ test("ten failed initial handoffs lock the address; a valid key is then refused"
         newC2SPacket(6).writeU8(1).writeStr(account.nickname).writeU32(account.uid)
           .writeU32((goodKey ^ 1) >>> 0).writeU8(0).writeU32(0).writeU32(0),
       );
-      await expect(client.waitForOpcode(13, 300)).rejects.toThrow("Timed out");
+      await expectNoOpcodeBeforePeerClose(client, 13);
       client.close();
     }
     const entry = server.world.handoffFailuresByIp.get("127.0.0.1")!;
@@ -117,7 +118,7 @@ test("ten failed initial handoffs lock the address; a valid key is then refused"
       newC2SPacket(6).writeU8(1).writeStr(account.nickname).writeU32(account.uid)
         .writeU32(goodKey).writeU8(0).writeU32(0).writeU32(0),
     );
-    await expect(probe.waitForOpcode(13, 300)).rejects.toThrow("Timed out");
+    await expectNoOpcodeBeforePeerClose(probe, 13);
     expect(server.world.sessionsByUid.has(account.uid)).toBe(false);
     probe.close();
   } finally { server.stop(); }
@@ -137,7 +138,7 @@ test("a successful admission clears the failure entry before the lockout thresho
         newC2SPacket(6).writeU8(1).writeStr(account.nickname).writeU32(account.uid)
           .writeU32((goodKey ^ 1) >>> 0).writeU8(0).writeU32(0).writeU32(0),
       );
-      await expect(client.waitForOpcode(13, 300)).rejects.toThrow("Timed out");
+      await expectNoOpcodeBeforePeerClose(client, 13);
       client.close();
     }
     expect(server.world.handoffFailuresByIp.get("127.0.0.1")!.count).toBe(HANDOFF_FAILURE_LIMIT - 1);

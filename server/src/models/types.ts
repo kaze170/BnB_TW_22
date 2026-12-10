@@ -2335,8 +2335,8 @@ export function buildChatChannelGreetingPacketS2C286(): PacketWriter {
 }
 
 // ============================================================================
-// Wave 16 — Final CA.exe Closed-Set S->C Opcodes (14, 40..46, 55, 201, 287,
-// 33 Guild-Emblem I16Dyn) reaching 242 / 242 (100%) implemented.
+// Wave 16 — selected CA.exe S->C builders and Guild-Emblem I16Dyn.
+// The 242-entry registry is an inventory count, not proof of complete compatibility.
 // ============================================================================
 
 /**

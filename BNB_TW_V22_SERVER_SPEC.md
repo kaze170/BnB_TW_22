@@ -1,6 +1,6 @@
 # 台灣版《爆爆王 Crazy Arcade BnB》v22 伺服器完整逆向工程與技術規格書
 
-> **目標執行環境**：TypeScript `7.1` + Bun `1.4.5` (`Bun.listen` / `Bun.udpSocket` / `bun:sqlite` / `node:zlib`) + SQLite (WAL 模式)<br>
+> **目標執行環境**：TypeScript `7.0.2`（`package-lock.json` 鎖定版本）+ Bun `1.4.5` (`Bun.listen` / `Bun.udpSocket` / `bun:sqlite` / `node:zlib`) + SQLite (WAL 模式)<br>
 > **逆向基準檔案**：台灣版正式客戶端 `CA.exe`（PE32, `ImageBase = 0x00400000`, 檔案大小 `5,591,040` bytes）、Hex-Rays 反編譯原始碼 `CA.exe.c`（`668,313` 行, `CP950` 編碼）、靜態封裝檔 `Fx.idd/.idx`、`CharTE.idd/.idx`、`EmoTE.idd/.idx`、快取檔 `*.ssd` 與設定表 `stringtable.ini` / `*.i16`。<br>
 > **規格範圍**：涵蓋 PE 防作弊、串流密碼、TCP 多通道、MTUDP、資源檔解包與 TypeScript + Bun + SQLite 伺服器。協定清單登錄 178 組 C->S、9 組相容輔助（聯集 187）、245 組 S->C（本規格第七章索引 242 項＋伺服器 handler 補列 3）、5 組 MTUDP opcode 及 2 組伺服器 UDP 探測；清單數量不等於所有處理器、封包結構或客戶端相容性均已驗證。
 
@@ -16,7 +16,7 @@
 6. [第六章：完整 C->S 客戶端封包目錄（186 項索引與複雜封包全展開）](#第六章客戶端封包舊索引含-tcpudp-混列)
 7. [第七章：完整 S->C 伺服器封包目錄（242 項索引與複雜封包全展開）](#第七章完整-s-c-伺服器封包目錄242-項)
 8. [第八章：客戶端靜態資源與快取二進位格式完整規範（`.idd/.idx`、`.i16`、地圖、`*.ssd`）](#第八章客戶端靜態資源與快取二進位格式完整規範iddidxi16地圖ssd)
-9. [第九章：TypeScript 7.1 + Bun 1.4.5 + SQLite 伺服器架構設計與核心參考實作](#第九章typescript-71--bun-145--sqlite-伺服器架構設計與核心參考實作)
+9. [第九章：TypeScript 7.0.2 + Bun 1.4.5 + SQLite 伺服器架構設計與核心參考實作](#第九章typescript-702--bun-145--sqlite-伺服器架構設計與核心參考實作)
 
 ---
 
@@ -41,7 +41,7 @@
 * **伺服器實作關鍵分支影響**：
   1. **`perm(16) == 1`（遊戲內商城隧道模式）**：台灣版預設**透過主遊戲 TCP 連線封裝商城封包**（使用 `C->S 316` 開啟隧道、`C->S 318` 轉發商城封包、`S->C 0` 隧道握手、`S->C 263` 接收商城回應、`C->S 317` 關閉隧道），而非另開獨立商城 Socket（除非伺服器未啟用隧道並引導走 `0x403`）。
   2. **`perm(28) == 0`（`UserItem` 結構欄位）**：`sub_597611` 反序列化玩家背包道具時，**不會**讀取尾端第 10 個 `u8` 欄位（若誤寫入 1 byte 會導致後續陣列全部錯位！）。
-  3. **`perm(32) == 0`（天梯 UDP 限制鎖）**：`CCheckLadderRestrict` 在 `perm(32) != 0` 時會透過 Server UDP 發送 `op = 5` 解鎖天梯按鈕；伺服器仍應同時實作 UDP `op = 2` 與 `op = 5` 原樣回顯以確保 100% 相容。
+  3. **`perm(32) == 0`（天梯 UDP 限制鎖）**：`CCheckLadderRestrict` 在 `perm(32) != 0` 時會透過 Server UDP 發送 `op = 5` 解鎖天梯按鈕；伺服器回顯 UDP `op = 2` 與 `op = 5` 以支援已檢視的探測封包；這項靜態／模擬結果不等於整體 MTUDP 或真機相容性已 100% 驗證。
 
 ### 1.3 PE 區段完整性雜湊與防作弊心跳 (`C->S 6`, `C->S 14`, `S->C 18`)
 
@@ -718,18 +718,18 @@ str user_id                 // 目標玩家名稱
 | `128` (`0x0080`) | `0x0044F803:[u8 slot, u8 x, u8 y] \| 0x0044FED9:[u8 slot, u8 x, u8 y]` | 推動可移動方塊 (`MovableBox`) |
 | `129` (`0x0081`) | `0x004F588D:[u8 slot]` | 寶藏/搶包模式 (`CBulaComponent`) 拾取寶物 |
 | `130` (`0x0082`) | `0x004F574C:[u8 slot]` | 寶藏/搶包模式交付得分 |
-| `131` (`0x0083`) | `0x004F1525 / 0x004F17A1:[u8 cnt, cnt×[u8 x, u8 y, u8 drop_item_idx]]` | 水柱炸毀軟磚與生成掉落物清單上報（詳見 6.2） |
+| `131` (`0x0083`) | `0x004F1525 / 0x004F17A1:[u8 cnt, cnt×[u8 itemTypeId, u8 colX, u8 rowY]]` | 水柱破磚／物型回報；伺服器純解析、不依回報清磚或建 drop（詳見 6.2） |
 | `132` (`0x0084`) | `0x004F165D:[u8 type, u16 px, u16 py, u8 flg, u16 cnt, cnt×[u8 x, u8 y]]` | 場內批次拋出道具（玩家死亡爆裝 / 寶箱噴發，詳見 6.2） |
 | `133` (`0x0085`) | `0x0050CC40:[u8 slot, u32 total_lucci, u32 cnt, cnt×[u8 x, u8 y]]` | 場內金幣 (`Lucci`) 拾取結算上報 (`0x50CC40`) |
 | `134` (`0x0086`) | `0x004E8E54:[]` | 觀戰者結算同步確認 |
 | `135` (`0x0087`) | `0x004EA8FA:[u32 u32 u32 u32 u32]` | 對戰防作弊記憶體能力值摘要上報 (`0x4EA8FA`) |
 | `136` (`0x0088`) | `0x00578D03:[u16 seq, raw(20) hash_or_state]` | `CNetSyncMan` 22B 同步遙測上報：伺服器 ≥20B 純解析不扣血，短形落入怪物傷害解讀（同 `115/116` 閘）——舊表「抓兔子狀態雜湊」標籤與伺服器行為不符 |
 | `137` (`0x0089`) | `0x00579EE3:[u16 event_id, u32 score]` | 伺服器解讀為怪物攻擊短形（同 `115/116` 閘）——舊表「特殊模式分數/獎勵事件」標籤不符；已定案＝物件摧毀通知 [u16 objId, u32 nParam]（sub_579EE3、log「Destroyed object called destroy again」、nParam 全呼叫點=1）——我方保守解讀維持、行為改動歸 A14 |
-| `138` (`0x008A`) | `0x004E9C99:[u8 mode, u8 cnt, cnt×[u8 x, u8 y]]` | 批次地圖方塊狀態同步 |
-| `139` (`0x008B`) | `0x004FAF56:[u8 wave, u8 st, u8 a, u8 cnt1, cnt1×u8, u8 cnt2, cnt2×[u8 u8 u8]]` | 怪物模式關卡波次完整狀態同步 (`0x4FAF56`) |
-| `140` (`0x008C`) | `0x004FB764:[u8 box_idx]` | 怪物掉落寶箱開啟請求 |
-| `141` (`0x008D`) | `0x0058585E:[u8 u8 u8]` | 角色特殊動作同步 |
-| `142` (`0x008E`) | `0x004E8A8A:[]` | 請求強制全場狀態重同步 |
+| `138` (`0x008A`) | `0x004E9C99:[u8 slotIdx, u8 cnt, cnt×[u8 x, u8 y]]` | Bula 塗地／領地格回報；伺服器要求本人活躍席並回 `S->C 178`，座位閘不驗證格位的實際來源 |
+| `139` (`0x008B`) | `0x004FAF56:[u8 slotIdx, u8 cnt, cnt×[u8 x, u8 y], u8 bonusDropCnt, bonusDropCnt×[u8 itemType, u8 rowY, u8 colX]]` | Bula 圈地／獎勵回報；伺服器要求本人活躍席並回 `S->C 179` |
+| `140` (`0x008C`) | `0x004FB764:[u8(0)]` | Bula 全滿／最終 tally 結算請求；伺服器按目前領地 tally 計分，限活躍參賽 session |
+| `141` (`0x008D`) | `0x0058585E:[u8 itemType, u8 rowY, u8 colX]`（魂／蛋掉落回報）；另有拾取形 `[u8 slotIdx, u8 cellIdx, u8 itemTypeId]` | 怪物魂／蛋掉落回報或場內道具拾取（兩種負載分支不可混為一種 schema） |
+| `142` (`0x008E`) | `0x004E8A8A:[u8 slotIdx, u8 mountItemTypeId, u8 dstRowY, u8 dstColX]` | 坐騎解除／刺蝟彈出坐騎道具至地面（伺服器廣播 `S->C 181`） |
 | `143` (`0x008F`) | `0x00587967:[str pet_cmd, u8 slot, u8 arg]` | 寵物 (`Pet`) 技能觸發上報 (`0x587967`) |
 | `144` (`0x0090`) | `0x00506A9B:[u8 slot] \| 0x0050E5BE:[u8 slot]` | 生存模式 (`CSurvivalComponent`) / 闖關模式 (`CStageClearComponent`) 立即重生請求 (`"SomeoneResurecction"` -> 回應 `S->C 156 + 157 + 159`) |
 | `145` (`0x0091`) | `0x004EA141:[u8]` | 生存模式縮圈/淘汰確認 |
@@ -929,12 +929,12 @@ str user_id                 // 目標玩家名稱
   `[u8 ((flag ? 0x40 : 0) | (dir & 0x03)), u8 src_row_y, u8 src_col_x]` -> 伺服器驗證目標格為 `0xFFFFFFFF` 空地後更新 `blockGrid`，並廣播 **`S->C 140` (`0x004EC806` -> `sub_4E7716`)：`[u8 slot_idx, u8 src_row_y, u8 src_col_x, u8 dst_row_y, u8 dst_col_x, u8 flag]`**（註：`S->C 140` 專屬於推箱位移，絕非地面道具生成！）。
 * **`C->S 122` (`0x0044E430`) —— 對戰內表情氣泡**：`[u8 slot_idx, str emo_code]` -> 廣播 **`S->C 122` (`0x004BB3AE`)：`[u8 slot_idx, u32 uid, str emo_code]`**（大廳 `C->S 22` 同樣須廣播 `S->C 122`；注意 `S->C 22` `0x004BB98F` 為天梯頻道斷線警告 `"AlertLosingChannelConnection_Ladder"`！）。
 * **`C->S 123` (`0x0044B730`) —— 踢水球滑行**：`[u8 row_y, u8 col_x, u8 ((slot_idx << 4) | (dir & 0x0F))]` -> 伺服器計算直線滑行終點並廣播 `S->C 139`。
-* **`C->S 131` (`0x004F1525` / `0x004F17A1`)**：水柱消除可破壞方塊同步回報：`[u8 count, count × [u8 spawned_item_type, u8 col_x, u8 row_y]]`。**伺服器現在純解析**：客戶端已透過共用 `rngSeed` 本地決定性生成軟磚與掉落物，伺服器不再依客戶端回報清除 `blockGrid` 或登記掉落（否則任何玩家可在任意距離清磚、憑空生道具）；方塊狀態由伺服器自己的水柱/引爆路徑維護。
+* **`C->S 131` (`0x004F1525` / `0x004F17A1`)**：水柱破磚／物型回報：`[u8 count, count × [u8 itemTypeId, u8 colX, u8 rowY]]`。**伺服器純解析**：不依客戶端回報清除 `blockGrid` 或登記掉落（否則可在任意距離清磚、憑空生道具）；實際方塊狀態由伺服器水柱／引爆路徑維護。CA 已檢視建構器在建包時呼叫 `sub_585FF0`，按 CRT `rand()` 與權重表選回報物型；這不證明客戶端掉落顯示如何產生，也不支持「兩端共用 `rngSeed`」的說法。伺服器自己的軟磚掉落仍採獨立 Knuth hash 表，兩端是否一致須實機驗證（B18）。
 * **`C->S 132` (`0x004F165D`)**：角色陣亡噴出已拾取道具：`[u8 item_cnt, u16 px, u16 py, u8 dead_slot_idx, u16 seed, item_cnt × [u8 dst_row_y, u8 dst_col_x]]` -> 伺服器針對每顆散落道具廣播 **`S->C 171` (`0x004EC561`)：`[u8 dead_slot_idx, u8 item_type_id, u8 src_row_y, u8 src_col_x, u8 dst_row_y, u8 dst_col_x]`**。
 * **`C->S 141` (`0x00585895`) —— 拾取地面道具**：`[u8 slot_idx, u8 cell_idx(row_y * width + col_x), u8 item_type_id]` -> 伺服器套用角色能力上限（`BomberAttr`）並廣播 **`S->C 141` (`0x004ECAAA`)：`[u8 slot_idx, u8 cell_idx, u8 item_type_id]`**。**完整性閘**：撿取須⑴該 drop 真實存在、⑵發送 session 擁有目標席位、⑶拾取者位於該格鄰格（40px 網格 Chebyshev ≤ 1）；效果以 **drop 記錄的實際型別**為準（封包宣稱型別不可升級拾取）。任一條件不符仍回廣播 wire 封包但不發放、不消耗道具。
 * **`C->S 114` (`0x0050EA21`)**：已檢視闖關元件在 150 分支且地圖物件上下文成立時回報 `[u16 p1, u16 p2, u16 count, count × [u8, u8]]`——**已定案（解析已修正）**：`p1/p2`＝`CStageClearComponent` word186/188（+372/+376）＝**事件目標物件中心像素座標 (x, y)**（`sub_50E3F0` n4==4 事件快取、prop3→`sub_45B3E1`＝(45B215 x, 45B24D y)、÷40 即格；目標類別標記 `v11[1]∈{3,8}` 未識別、prop12 連結非空才寫入，否則 ctor 初值 **(1,1)**）；每筆 `[u8 colX, u8 rowY]`＝通過空格資格測試 `sub_4E10A1`（無阻擋物、無格實體、格容器為空）的**網格座標對**，由 `sub_4E1AE4` 雙層迴圈掃描（步長證據 `15*row+col`（寬15）與 `630*row+42*col`（每格42B）→ 外層＝col、內層＝row）、上限195＝13×15 全格數、先排序後 `sub_4E13BB` 隨機洗牌。Server 曾把每筆讀成 `[u32, u32]`（永遠讀不到真實2 bytes 對、或把四對黏成一個假物件）——已改為逐對 `[u8 colX, u8 rowY]` 解析（快照僅觀測用、無結算路徑讀取）；短於 6 bytes 的負載現在忽略、不再觸發結算；其餘分支審核完成（第三十四輪）：全 decomp C→S114 唯一建構＝0x0050EA21（本清單路徑）、無其餘發送分支。另 C→S 153 忽略不足 3 bytes 的負載，完整負載也只解析、不再觸發結算——結算全由伺服器權威路徑負責（闖關全滅、淘汰、卡丁車完賽、超時、全滅等）。
 * **`C->S 120` (`0x004E8CCC`)**：`0..1` byte 平手同步僅在伺服器自身時鐘已到期時才結算（與 20Hz 逾時共用 `settleMatchOnTimeout`，生存模式取最高擊殺隊、否則平手），提前請求只解析、不再能強制結束進行中的對局；`8`-byte 飛鏢分支不受影響。
-* **`C->S 138/139` (`CBulaComponent` 塗地/圈地)**：slot 欄位僅接受發送者本人席位，他人席位整包拒收；`C->S 140` 依伺服器 tally 結算、維持該模式的 client-paced 語意（20Hz 逾時為後盾）。
+* **`C->S 138/139/140` (`CBulaComponent` 塗地/圈地)**：`138/139` 只接受發送者本局活躍席（隊伍 8 觀戰者與無 match runtime 的房間席位拒絕）；領地座標仍由客戶端回報，但伺服器只儲存、回送地圖範圍內的格位，越界格位會丟棄。此邊界過濾不獨立驗證合法移動／水柱是否真的取得該格；139 回覆仍可能回送任意**範圍內**的客戶端所報座標，bonus-drop 的座標亦僅做地圖範圍過濾，物型仍由客戶端宣稱。`140 [u8(0)]` 最終 tally 請求也只接受活躍參賽 session，伺服器按目前保存的領地 tally 決勝。結算訊號維持 client-paced，20Hz 對局逾時是未收到 140 時的後盾；客戶端真實發送時序未驗證。
 * **`C->S 146` (`CTimebombComponent` 定時炸彈模式 6 種 `sub_op`)**：
   * `sub_op == 1` (`0x50BBF1`)：`[u8(1)]`（剩餘 > 20 秒同步提示）
   * `sub_op == 2` (`0x50BA30`)：`[u8(2)]`（剩餘 > 3 秒急促倒數提示）
@@ -1349,7 +1349,7 @@ str user_id                 // 目標玩家名稱
 * **`S->C 138` (`0x004EC331`)**：放置水球廣播（回應 `C->S 107`）：
   `[u8 slot_idx, u32 bomb_uid, u32 owner_uid, u32 tick_ms, u8 tile_x, u8 tile_y, u8 power, u8 flags, (flags & 0x20 ? [u8, u8, u8] : 無), u16 fuse_ms, u16 sub_type, u8 mode_ext(0)]`。
 * **`S->C 140` (`0x004EC806`) & `S->C 141` (`0x004ECAAA`)**：
-  * `S->C 140`（軟磚消除與場內道具掉落）：`[u8 drop_uid, u8 tile_x, u8 tile_y, u8 item_type_id, u8 anim_flag, u8 extra]`。
+  * `S->C 140`（推動可移動方塊）：`[u8 slot_idx, u8 src_row_y, u8 src_col_x, u8 dst_row_y, u8 dst_col_x, u8 flag]`；不是軟磚掉落通知。
   * `S->C 141`（拾取場內道具）：`[u8 slot_idx, u8 drop_uid, u8 item_type_id]`。
 * **`S->C 144` (`0x004F267E`)**：**對戰核心玩家動作廣播（部分 `sub_op` 與 6.2 節 `C->S 113` 相關，負載並非已證明鏡像）**：
   `[u8 (sub_op << 4) | (slot_idx & 0x0F), u16 pixel_x, u16 pixel_y, <依 sub_op 對應欄位>]`。
@@ -1567,7 +1567,7 @@ d[0] = (mask_id ^ s[0] ^ 0x9C6C95CE) >>> 0
 
 ### 8.5 `TileInfoList.i16`、`ClientString.i16` 與角色圖檔 `.i16` 結構摘要
 
-1. **`TileInfo/TileInfoList.i16`**：記錄每種地表與磚塊的物理碰撞遮罩（`walkable` 可通行、`destructible` 水柱可炸毀並阻擋穿透、`pushable` 可推動、`bush` 隱身草叢、`conveyor` 輸送帶方向），伺服器據此驗證水柱十字擴散範圍與 `C->S 131` 軟磚消除合法性。
+1. **`TileInfo/TileInfoList.i16`**：記錄每種地表與磚塊的物理碰撞遮罩（`walkable` 可通行、`destructible` 水柱可炸毀並阻擋穿透、`pushable` 可推動、`bush` 隱身草叢、`conveyor` 輸送帶方向），伺服器據此計算自身水柱十字擴散與軟磚消除；`C->S 131` 回報本身為 parse-only，不用來驗證破磚合法性或改寫伺服器地圖。
 2. **`ClientData/ClientString.i16`**：`[u32 LE count, count × [u32 LE id, u32 LE str_len, CP950 text[str_len]]]`。
 3. **精靈圖檔 `Sprite/*.i16`（如 `CharTE` / `EmoTE` 內 `MaskId == 0` 之圖檔）**：標頭 `u32 LE ver = 4`，接影格數量與 RLE 565/4444 高彩像素塊（僅客戶端渲染使用，伺服器只需讀取 `.idx` 目錄路徑表即可驗證商城道具代碼是否存在）。
 
@@ -1591,11 +1591,11 @@ d[0] = (mask_id ^ s[0] ^ 0x9C6C95CE) >>> 0
 
 ---
 
-## 第九章：TypeScript 7.1 + Bun 1.4.5 + SQLite 伺服器架構設計與核心參考實作
+## 第九章：TypeScript 7.0.2 + Bun 1.4.5 + SQLite 伺服器架構設計與核心參考實作
 
 ### 9.1 實際專案目錄架構（與實作同步）
 
-利用 **Bun 1.4.5** 原生高效能 `Bun.listen`（零拷貝 TCP Socket）、`Bun.udpSocket`（單執行緒百萬級 PPS UDP 收發）、內建 `bun:sqlite`（同步零延遲預編譯查詢）與 TypeScript `7.1` 嚴格型別系統，單一處理序即可同時承載 Login、Channel、GameRoom、Shop Tunnel、Guild 與 UDP Relay：
+利用 **Bun 1.4.5** 原生高效能 `Bun.listen`（零拷貝 TCP Socket）、`Bun.udpSocket`（單執行緒百萬級 PPS UDP 收發）、內建 `bun:sqlite`（同步零延遲預編譯查詢）與 TypeScript `7.0.2` 嚴格型別系統，單一處理序即可同時承載 Login、Channel、GameRoom、Shop Tunnel、Guild 與 UDP Relay：
 
 ```text
 bnb-tw22-server/
@@ -1753,7 +1753,7 @@ CREATE TABLE IF NOT EXISTS quest_progress (
 
 ---
 
-### 9.3 核心密碼學與封包序列化參考實作 (`TypeScript 7.1 + Bun 1.4.5`)
+### 9.3 核心密碼學與封包序列化參考實作 (`TypeScript 7.0.2 + Bun 1.4.5`)
 
 #### (1) `src/crypto/crc.ts` —— `CCRC32` (`0x04C11DB7`) 與 `CCRC8` (`0x07`)
 
@@ -2431,7 +2431,7 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
      - **飛鏢遠程刺破水球 (`CGODart` `C->S 124 / 113[5] -> S->C 145`)**：廣播 **`S->C 145 [u8(0), u16 px, u16 py, u8 dir(0..3), u16 slotIdx]` (`0x004EA9CC`)** 並沿 `dir` 射線偵測首顆水球立即觸發權威十字連鎖引爆。
      - **坐騎拾取與替身擋水泡 (`S->C 142` `0x004EB01C`)**：拾取貓頭鷹/烏龜/飛碟 (`itemTypeId = 6..8`) 或 `C->S 128` 同步騎乘狀態並廣播 `S->C 142 [u8 slotIdx, u8 colX, u8 rowY]`；騎乘狀態遭水柱命中時優先犧牲坐騎（發送 `S->C 142` 解除坐騎且玩家免於受困水泡）。
      - **復活戰 (`gameMode = 1`) 與驟死落磚 (`S->C 154`)**：復活戰陣亡排程自動重生或由 `C->S 125 [u8 colX, u8 rowY, u8 spawnIdx, u8 slotIdx]` 觸發廣播 **`S->C 156` (`0x004ECDDB`) + `S->C 157 [u8 slotIdx]` (`0x004ECEF0`)**（`C->S 125` 與 `C->S 126` 復活重生同為**僅限本人席位**——他人席位整包拒收、不重生不廣播）；進入 `suddenDeathSec` 後沿外圍螺旋落磚並廣播 **`S->C 154 [u8 colX, u8 rowY, u8(0x11)]` (`0x004ECD11`)**。
-     - **Server PvE 傷害解讀與 `CNetSyncMan` 22B `C->S 136` 防誤判**：`C->S 115`／`116` 的已檢視呼叫點分別寫 `[u16 uid, u16 參數]`／`[u8 uid, u16 參數]`——已定案：第一欄＝物件 uid（`vtable+160`）、第二欄＝NPC 攻擊事件參數（script event9 鏈）；第二欄＝腳本事件9參數直傳（CA 面零本地消費、席位無客戶端側證據可產——我方席位＋鄰格閘保守 fail-closed 簡化維持）。`117` 的已檢視對戰腳本路徑以第二個 u16 表示事件，Server 在 Game 階段暫不處理，避免錯誤扣血；真正腳本事件功能維持不實作（第三十七輪架構界定＝非缺口：發送面 fire-and-forget、接收面雙通道零處理、四同步道覆蓋）。而長度 22 bytes 之 `C->S 136 [u16, raw(20)]` (`0x00578D66`) 為網路同步遙測封包，必須過濾以免誤扣怪物血量。
+     - **Server PvE 傷害解讀與 `CNetSyncMan` 22B `C->S 136` 防誤判**：`C->S 115`／`116` 的已檢視呼叫點分別寫 `[u16 uid, u16 參數]`／`[u8 uid, u16 參數]`——已定案：第一欄＝物件 uid（`vtable+160`）、第二欄＝NPC 攻擊事件參數（script event9 鏈）；第二欄＝腳本事件9參數直傳（CA 面零本地消費、席位無客戶端側證據可產——我方活躍非觀戰、存活未受困席位＋鄰格閘保守 fail-closed 簡化維持）。`117` 的已檢視對戰腳本路徑以第二個 u16 表示事件，Server 在 Game 階段暫不處理，避免錯誤扣血；真正腳本事件功能維持不實作（第三十七輪架構界定＝非缺口：發送面 fire-and-forget、接收面雙通道零處理、四同步道覆蓋）。而長度 22 bytes 之 `C->S 136 [u16, raw(20)]` (`0x00578D66`) 為網路同步遙測封包，必須過濾以免誤扣怪物血量。
 10. **自由市場 `CUserMarketStage` (`0x00574380`)、個人資訊 `CUserInfoDlg` (`0x0053DEEA`)、任務日誌 `S->C 248` (`0x00551D3C`)、樂爆轉蛋機 `CGachaponDlg` (`0x005C279C`)、民主投票踢人 (`0x004DCA51`) 與全服大聲公 (`S->C 77`) 二進位完全對齊 (`Wave 6 CA.exe.c Audit`)**：
    * **自由市場 `CUserMarketStage` 完整生命週期 (`C->S 320..330, 82` ⇄ `S->C 270..282`)**：
      - **進入市場 (`C->S 321`)**：依序回傳 **`S->C 270 [u32 availSlots]`** (`0x0056FA9A` 剩餘可上架格數，預設上限 10 格)、**`S->C 271 [u32 unsettledLucci]`** (`0x00573FF8` 待領取售出收益) 與 **`S->C 272`** 首頁商品列。
@@ -2552,7 +2552,7 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
      - 實作自商場/自由市場按下返回原房間 **`C->S 82 [u16 dispIdx, u32 roomUid]`**，自動關閉商城隧道、還原 `StageId.Prepare / Chatting` 並重發完整房間狀態 (`S->C 109 / 114 / 102 / 106`)。
    * **卡丁車圈數名次 HUD (`S->C 164` `0x004EE5E6`) 與終點結算 (`C->S 127` `0x004EA2F2`)、塗地模式完整三封包 (`C->S 138/139/140`) 及機關引爆 (`C->S 109 -> S->C 137`)**：
      - 區分卡丁車模式下的 **`C->S 127 [u8 slotIdx]`（終點線事件；僅限本人席位、純解析不再結算——結算改由移動驅動的檢查點推進與對局逾時等伺服器權威路徑負責，絕不誤踢回大廳！）** 與 **`C->S 128 [u8 slotIdx, u8 completedLaps, u8 nextCp]`（僅限本人席位、純解析回廣播：不寫入圈數也不改寫預期檢查點——進度計數完全由伺服器的移動檢查點推進擁有，164 HUD 每次由伺服器狀態重建，客戶端報告無法短路檢查點序列或強制完賽）-> 廣播 17-byte `S->C 164 [u8(1), 8 × [u8 rank, u8 completedLaps]]`**（自動喚起客戶端最後一圈 `"MP3/Kartfast"` 加速音樂與 `CGOHurryUpGlyph` 提示！）；
-     - 補齊 `CBulaComponent` **`C->S 138 -> S->C 178` 塗色軌跡同步**、**`C->S 139 -> S->C 179` 圈地獎勵掉落同步**（兩者 slot 欄位僅接受發送者**本人席位**，他人席位整包拒收）與 **`C->S 140` 全滿結算**（依伺服器 tally 決勝——領地本身由客戶端回報，結算時機維持該模式 client-paced 語意，20Hz 逾時為後盾），以及 `CGOBomb` **`C->S 109 -> S->C 137` (`0x004EC8CB`)** 機關引爆同步與 Sudden Death 縮圈硬牆 `HardWall = 3`。
+     - 補齊 `CBulaComponent` **`C->S 138 -> S->C 178` 塗色軌跡同步**、**`C->S 139 -> S->C 179` 圈地獎勵回報**（伺服器只接受本人活躍席；座位閘已補，領地格仍由客戶端宣稱、未獨立驗證合法移動/水柱來源）與 **`C->S 140` 全滿結算**（活躍參賽 session 才可觸發，按伺服器當前 tally 決勝；client-paced 語意由 20Hz 逾時兜底），以及 `CGOBomb` **`C->S 109 -> S->C 137` (`0x004EC8CB`)** 機關引爆同步與 Sudden Death 縮圈硬牆 `HardWall = 3`。
    * **全 Stage UI 狀態鎖解鎖、返回選頻 (`C->S 13 -> S->C 75`, `C->S 9 -> S->C 76`)、檢舉紀錄持久化 (`C->S 105`)、雙連線商城同步與 NAT 純 `MTUDPBase` 自動綁定**：
      - 解鎖 `CStage` 雙分頁鎖（**`C->S 64 -> S->C 69`** 解鎖 `+1016`、**`C->S 80 -> S->C 66`** 解鎖 `+2030`）、公會快取查詢（**`C->S 69 [u32 guildId] -> S->C 65`** `0x0049F066`）、找人等待窗鎖（**`C->S 68 -> S->C 70 + S->C 71`** 解鎖 `+1558` `"WaitPlease"`）、預設角色儲存（**`C->S 73`**）與天梯查詢（**`C->S 74 -> S->C 89`** `0x004B992F`）；
      - 解鎖 `CPrepareStage` 房名/模式變更（**`C->S 84 -> S->C 93`** `0x004D6BC2`）、讓分變更鎖（**`C->S 96 -> S->C 108 [u8, u16]`** 解鎖 `+1988 == 8`）、開戰地圖解析與失敗解鎖（**`C->S 93 [i32 resolvedMapId, ...]`** + 失敗回 **`S->C 112`** 解鎖 `+1988 == 3`），並支援檢舉視窗 **`C->S 105`** 寫入 SQLite `player_reports` 表；
@@ -2627,7 +2627,7 @@ export function extractPackFile(iddBytes: Uint8Array, entry: PackEntry): Uint8Ar
    * **GM 控制台 `/api/protocol` 協定總覽端點 + 清單卡片**：回傳協定清單及舊版計數；`coverageVerification: "catalog-only"` 標記計數並非實際覆蓋率驗證，控制台亦顯示此限制。
    * 測試涵蓋部分處理器及封包流程；仍需使用有效負載、不同狀態及實際客戶端驗證，不能由清單數量推論完整相容性。`/api/status` 的 `unhandledOpcodes` 與 `packetDispatchErrors` 分別統計未匹配與拋出例外的分派。
 
-21. **封包路由診斷與 PvE 傷害防呆**：`PacketRouter` 分別統計未匹配 opcode 與處理器例外；Server 的 `C->S 115/116` 簡化傷害解讀要求對戰階段、完整欄位、存在且存活的目標，及屬於發送 session 且存在於 match 的精確席位，以及攻擊者實際位置與怪物同格或相鄰（40px 網格）；跨圖自席偽造命中已被拒絕。欄位已定案（第一欄＝物件 uid `vtable+160`、第二欄＝攻擊事件參數、script event9 鏈）——第二欄按席位解讀係**保守 fail-closed 簡化**（若真實參數非席位則有效封包被拒，方向安全）；真實客戶端相容仍未證明。`117` 在 Game 階段暫時忽略、不再將腳本事件當傷害，但真正事件功能維持不實作（第三十七輪架構界定＝非缺口）。
+21. **封包路由診斷與 PvE 傷害防呆**：`PacketRouter` 分別統計未匹配 opcode 與處理器例外；Server 的 `C->S 115/116` 簡化傷害解讀要求對戰階段、完整欄位、存活目標及屬於發送 session 的活躍非觀戰席位；被宣稱的攻擊席須存在、存活且未受困，實際位置並須與怪物同格或相鄰（40px 網格）；跨圖、死亡或受困後的自席偽造命中已被拒絕。欄位已定案（第一欄＝物件 uid `vtable+160`、第二欄＝攻擊事件參數、script event9 鏈）——第二欄按席位解讀係**保守 fail-closed 簡化**（若真實參數非席位則有效封包被拒，方向安全）；真實客戶端相容仍未證明。`117` 在 Game 階段暫時忽略、不再將腳本事件當傷害，但真正事件功能維持不實作（第三十七輪架構界定＝非缺口）。
 
 > **部署警告**：HTTP GM 控制台與管理 API 預設停用；明確設定 `BNB_ADMIN_PORT` 後才啟用，並綁定 `BNB_BIND_HOST`（預設所有網路介面），沒有身分驗證，且允許跨來源存取。任何能連線的人都可能使用管理功能；僅可在可信任的隔離環境使用，切勿直接暴露到公網。要公開部署須先加上存取控制、TLS 與網路隔離。
 

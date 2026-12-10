@@ -1,4 +1,4 @@
-import { TW_CONSTANTS, validatePort, validatePublicIpv4 } from "../config.ts";
+import { TW_CONSTANTS, localConnectHostForBind, validatePort, validatePublicIpv4 } from "../config.ts";
 import { buildDefaultMultisvrSsdBytes } from "../crypto/multisvr-builder.ts";
 import { PacketWriter } from "../crypto/packet-io.ts";
 import { renderDashboardHtml } from "../dashboard-html.ts";
@@ -379,7 +379,7 @@ export async function handleAdminRequest(
   if (url.pathname === "/api/simulate-match" && req.method === "POST") {
     try {
       const sim = await runLiveTwoPlayerBotMatch(
-        "127.0.0.1",
+        localConnectHostForBind(server.config.bindHost),
         server.loginTcp!.port,
         server.channelTcp!.port,
         {

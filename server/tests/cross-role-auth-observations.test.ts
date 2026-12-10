@@ -17,8 +17,8 @@ async function barrier(client: SimulatedBnbClient, tag: number): Promise<void> {
   expect((await client.waitForOpcode(18)).readU32()).toBe(tag);
 }
 
-async function expectNoLoginResult(client: SimulatedBnbClient): Promise<void> {
-  await expect(client.waitForOpcode(4, 150)).rejects.toThrow();
+function expectNoLoginResult(client: SimulatedBnbClient): void {
+  expect(client.hasOpcode(4)).toBe(false);
 }
 
 // C->S 2/11/33 are login-connection only. Client evidence: the builders run
@@ -79,7 +79,7 @@ test("C2S 2/4/11/33 are ignored on channel and shop sockets but work on the logi
     ch4.writeStr("xrole-new").writeStr("pw").writeStr("xrole-new").writeStr("").writeU8(0);
     channel.send(ch4);
     await barrier(channel, 0x4004);
-    await expect(channel.waitForOpcode(6, 150)).rejects.toThrow("Timed out waiting for S->C 6");
+    expect(channel.hasOpcode(6)).toBe(false);
     expect(server.db.getAccountByLoginId("xrole-new")).toBeNull();
 
     // Standalone shop socket: same gate, nothing is attached.
@@ -105,7 +105,7 @@ test("C2S 2/4/11/33 are ignored on channel and shop sockets but work on the logi
       expect(s.accounts).toHaveLength(0);
     }
     expect(server.world.sessionsByUid.has(b.uid)).toBe(false);
-    await expect(shop.waitForOpcode(16, 100)).rejects.toThrow("Timed out waiting for S->C 16");
+    expect(shop.hasOpcode(16)).toBe(false);
 
     // Login connection: password-gated C->S 2 still works as before.
     await gateway.connect("127.0.0.1", server.config.gatewayTcpPort);
@@ -175,9 +175,7 @@ test("C2S 31 and 33 attach password-verified accounts on the login connection wi
     second.send(c31dup);
     await barrier(second, 0x31d0);
     expect(session31.accounts.map((x) => x.uid)).toEqual([a.uid]);
-    await expect(second.waitForOpcode(16, 100)).rejects.toThrow(
-      "Timed out waiting for S->C 16",
-    );
+    expect(second.hasOpcode(16)).toBe(false);
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { first.close(); second.close(); server.stop(); }
 });
@@ -225,9 +223,7 @@ test("C2S 31 is ignored on a channel lobby session", async () => {
     await barrier(channel, 0x31d2);
     expect(session.accounts.map((x) => x.uid)).toEqual([a.uid]);
     expect(server.world.sessionsByUid.has(b.uid)).toBe(false);
-    await expect(channel.waitForOpcode(16, 100)).rejects.toThrow(
-      "Timed out waiting for S->C 16",
-    );
+    expect(channel.hasOpcode(16)).toBe(false);
     expect(server.router.failedOpcodes.size).toBe(0);
   } finally { gateway.close(); channel.close(); server.stop(); }
 });
@@ -259,7 +255,7 @@ test("C2S 6 initial handoff is ignored outside a fresh channel connection", asyn
     gateway.send(newC2SPacket(6).writeU8(1).writeStr(existing.loginId).writeU32(0));
     gateway.send(newC2SPacket(6).writeU8(1).writeStr("c6-gw-created").writeU32(0));
     await barrier(gateway, 0x6001);
-    await expect(gateway.waitForOpcode(13, 150)).rejects.toThrow();
+    expect(gateway.hasOpcode(13)).toBe(false);
     expect(server.world.sessionsByUid.has(existing.uid)).toBe(false);
     expect(server.db.getAccountByLoginId("c6-gw-created")).toBeNull();
 
@@ -267,7 +263,7 @@ test("C2S 6 initial handoff is ignored outside a fresh channel connection", asyn
     await shop.connect("127.0.0.1", server.config.guildTcpPort);
     shop.send(newC2SPacket(6).writeU8(1).writeStr(existing.loginId).writeU32(0));
     await barrier(shop, 0x6002);
-    await expect(shop.waitForOpcode(13, 150)).rejects.toThrow();
+    expect(shop.hasOpcode(13)).toBe(false);
     expect(server.world.sessionsByUid.has(existing.uid)).toBe(false);
 
     // Channel socket past Login stage (C->S 13 empty -> SelectServer): the
@@ -279,7 +275,7 @@ test("C2S 6 initial handoff is ignored outside a fresh channel connection", asyn
     expect(channelSession.stageId).toBe(StageId.SelectServer);
     channel.send(newC2SPacket(6).writeU8(1).writeStr(existing.loginId).writeU32(0));
     await barrier(channel, 0x6003);
-    await expect(channel.waitForOpcode(13, 150)).rejects.toThrow();
+    expect(channel.hasOpcode(13)).toBe(false);
     expect(channelSession.accounts).toHaveLength(0);
     expect(server.world.sessionsByUid.has(existing.uid)).toBe(false);
     expect(server.router.failedOpcodes.size).toBe(0);
@@ -410,9 +406,7 @@ test("unbound sessions cannot enter lobby/room flow or spoof stage", async () =>
     // channelId||1 fallback), 89 ladder score, 261 availability, 21
     // report ack (105).
     for (const opcode of [13, 21, 66, 69, 79, 80, 85, 89, 261]) {
-      await expect(channel.waitForOpcode(opcode, 100)).rejects.toThrow(
-        `Timed out waiting for S->C ${opcode}`,
-      );
+      expect(channel.hasOpcode(opcode)).toBe(false);
     }
 
     expect(server.router.failedOpcodes.size).toBe(0);

@@ -92,10 +92,13 @@ export class SimulatedBnbClient {
   private socket: Bun.Socket<undefined> | null = null;
   private inbox: DecodedServerPacket[] = [];
   private waiters: Array<() => void> = [];
+  private closeWaiters: Array<() => void> = [];
+  private closed = false;
 
   public async connect(host: string, port: number): Promise<void> {
     this.codec = new ClientPacketCodec();
     this.inbox = [];
+    this.closed = false;
     await new Promise<void>((resolve, reject) => {
       Bun.connect({
         hostname: host,
@@ -114,6 +117,8 @@ export class SimulatedBnbClient {
           },
           error: (_sock, err) => reject(err),
           close: () => {
+            this.closed = true;
+            for (const w of this.closeWaiters.splice(0)) w();
             for (const w of this.waiters.splice(0)) w();
           },
         },
@@ -139,6 +144,31 @@ export class SimulatedBnbClient {
     throw new Error(
       `Timed out waiting for S->C ${targetOpcode} (inbox: [${this.inbox.map((p) => p.opcode).join(",")}])`,
     );
+  }
+
+  /** Wait for the peer's TCP close callback; unlike a short silence timeout this is event-driven. */
+  public waitForClose(timeoutMs = 4000): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const wake = () => {
+        clearTimeout(timer);
+        const index = this.closeWaiters.indexOf(wake);
+        if (index !== -1) this.closeWaiters.splice(index, 1);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        const index = this.closeWaiters.indexOf(wake);
+        if (index !== -1) this.closeWaiters.splice(index, 1);
+        reject(new Error("Timed out waiting for TCP close"));
+      }, timeoutMs);
+      this.closeWaiters.push(wake);
+      if (this.closed) wake();
+    });
+  }
+
+  /** Whether a decoded packet is still queued; useful after an in-order server barrier. */
+  public hasOpcode(targetOpcode: number): boolean {
+    return this.inbox.some((packet) => packet.opcode === targetOpcode);
   }
 
   private waitForData(timeoutMs: number): Promise<void> {
